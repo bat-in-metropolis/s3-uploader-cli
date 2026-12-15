@@ -90,6 +90,10 @@ A destination is reported as an existing folder (something is visible under it, 
 - Listing does not request `EncodingType=url`, so an object key containing characters that XML 1.0 cannot represent may make a listing fail. The run then stops with an error; nothing is guessed.
 - The Identity Center role suffix format (16 lowercase hexadecimal characters) is inferred from AWS's published examples and was confirmed once against a real role on 2026-12-15 without revealing it. AWS documents the suffix only as unique; if the format changes, verification fails closed.
 
+## Acceptance record
+
+Sanitized results of operator-run live checks are kept in [docs/acceptance.md](docs/acceptance.md).
+
 ## Live-test policy design
 
 The future live runner will require a separate, user-maintained `live-policy.json` in the same machine-local config directory. Its required fields are `accountId`, `permissionSet`, `bucket`, `expectedBucketOwner`, and the approved literal `prefix` ending in a slash. Provision it from independently approved values. Copying the runtime config automatically would let one configuration mistake change both the destination and its guard.
