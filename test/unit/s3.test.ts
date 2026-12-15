@@ -209,6 +209,27 @@ describe("listFolderPage", () => {
     });
   });
 
+  it.each([
+    ["a 403 without an error code", sdkError("Unknown", 403)],
+    ["a SignatureDoesNotMatch 403", sdkError("SignatureDoesNotMatch", 403)],
+    ["an AccessDenied code with another status", sdkError("AccessDenied", 400)],
+  ])(
+    "fails closed on %s instead of reporting no permission",
+    async (_label, failure) => {
+      const { client } = fakeS3(() => failure);
+      await expect(
+        listFolderPage(client, syntheticConfig, "x/"),
+      ).rejects.toMatchObject({
+        kind: "unknown",
+      });
+      await expect(
+        checkPrefix(client, syntheticConfig, "x/"),
+      ).rejects.toMatchObject({
+        kind: "unknown",
+      });
+    },
+  );
+
   it("stops on a Region redirect", async () => {
     const { client } = fakeS3(() =>
       sdkError("PermanentRedirect", 301, {

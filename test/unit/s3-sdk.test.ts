@@ -302,6 +302,25 @@ describe("ListObjectsV2 parsing through the pinned SDK", () => {
     ).resolves.toBe("access-denied");
   });
 
+  it("fails closed on a ListObjectsV2 403 that is not AccessDenied", async () => {
+    const { client } = offlineS3(() => ({
+      statusCode: 403,
+      headers: {
+        "content-type": "application/xml",
+        "x-amz-bucket-region": syntheticConfig.region,
+      },
+      body: '<?xml version="1.0" encoding="UTF-8"?><Error><Code>SignatureDoesNotMatch</Code><Message>synthetic</Message></Error>',
+    }));
+    const error = await checkPrefix(client, syntheticConfig, "legal/").catch(
+      (e: unknown) => e,
+    );
+    expect(error).toMatchObject({ kind: "unknown" });
+    expect((error as Error).message).toContain(
+      "(SignatureDoesNotMatch, HTTP 403)",
+    );
+    expect((error as Error).message).not.toContain("synthetic");
+  });
+
   it("checks a prefix with MaxKeys 1 and reports an empty result as empty", async () => {
     const { client, requests } = offlineS3(() => ({
       statusCode: 200,

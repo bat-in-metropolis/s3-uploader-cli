@@ -87,6 +87,17 @@ function regionMismatch(actual: string, config: AppConfig): S3Error {
   );
 }
 
+/**
+ * A listing refused for lack of permission. ListObjectsV2 errors carry a code,
+ * so other 403s (for example SignatureDoesNotMatch) are operational failures,
+ * not "not permitted". HeadBucket has no body and is handled by status instead.
+ */
+function isListingDenied(error: unknown): boolean {
+  return (
+    httpStatus(error) === 403 && classifyAwsError(error) === "access-denied"
+  );
+}
+
 /** Failures other than bucket access, mapped to a safe message. */
 function operationalError(error: unknown, action: string): S3Error {
   const label = safeErrorLabel(error);
@@ -171,7 +182,8 @@ export type FolderListing =
 /**
  * One ListObjectsV2 page at a single level (Delimiter "/"). Nothing below the
  * level is fetched. A 403 is returned as "access-denied" because a role may
- * be allowed to list only some prefixes; other failures throw S3Error.
+ * be allowed to list only some prefixes; other failures, including other
+ * 403 codes, throw S3Error.
  */
 export async function listFolderPage(
   client: S3Like,
@@ -196,7 +208,7 @@ export async function listFolderPage(
     if (actualRegion !== undefined && actualRegion !== config.region) {
       throw regionMismatch(actualRegion, config);
     }
-    if (httpStatus(error) === 403) return { status: "access-denied" };
+    if (isListingDenied(error)) return { status: "access-denied" };
     throw operationalError(error, "listing folders");
   }
 
@@ -232,7 +244,7 @@ export type PrefixStatus = "exists" | "empty" | "access-denied";
 /**
  * Checks whether anything is visible under a destination prefix with a single
  * one-key listing. A failed listing never means the prefix does not exist:
- * 403 is "access-denied" and other failures throw S3Error.
+ * AccessDenied is "access-denied" and other failures throw S3Error.
  */
 export async function checkPrefix(
   client: S3Like,
@@ -255,7 +267,7 @@ export async function checkPrefix(
     if (actualRegion !== undefined && actualRegion !== config.region) {
       throw regionMismatch(actualRegion, config);
     }
-    if (httpStatus(error) === 403) return "access-denied";
+    if (isListingDenied(error)) return "access-denied";
     throw operationalError(error, "checking the destination");
   }
   const visible =
