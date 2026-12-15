@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
+import { escapeForTerminal, hasUnsafeTerminalCharacters } from "./terminal.ts";
 
 /** Machine-local settings that identify the intended AWS resources. Never credentials. */
 export interface AppConfig {
@@ -47,6 +48,21 @@ const PERMISSION_SET = /^[\w+=,.@-]{1,32}$/;
 const REGION = /^[a-z]{2}(-[a-z]+)+-\d{1,2}$/;
 const BUCKET = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 const IPV4_LIKE = /^\d+\.\d+\.\d+\.\d+$/;
+// Suffixes reserved for directory buckets and access point aliases. bb-upload
+// targets general purpose buckets; directory buckets would also make the SDK
+// call CreateSession.
+const RESERVED_BUCKET_SUFFIXES = [
+  "--x-s3",
+  "--table-s3",
+  "-s3alias",
+  "--ol-s3",
+];
+const MAX_UNKNOWN_FIELD_NAME = 64;
+
+/** True for strings shaped like an AWS Region code, such as us-west-2. */
+export function isRegionCode(value: string): boolean {
+  return REGION.test(value);
+}
 
 const FIELDS = {
   profile: {
@@ -58,8 +74,9 @@ const FIELDS = {
     rule: "a 12-digit AWS account ID",
   },
   accountName: {
-    check: (v) => v.trim().length > 0 && v.length <= 256,
-    rule: "a non-empty display name of at most 256 characters",
+    check: (v) =>
+      v.trim().length > 0 && v.length <= 256 && !hasUnsafeTerminalCharacters(v),
+    rule: "a non-empty display name of at most 256 characters without control or formatting characters",
   },
   permissionSet: {
     check: (v) => PERMISSION_SET.test(v),
@@ -70,8 +87,12 @@ const FIELDS = {
     rule: "an AWS Region code such as us-west-2",
   },
   bucket: {
-    check: (v) => BUCKET.test(v) && !v.includes("..") && !IPV4_LIKE.test(v),
-    rule: "a valid S3 bucket name",
+    check: (v) =>
+      BUCKET.test(v) &&
+      !v.includes("..") &&
+      !IPV4_LIKE.test(v) &&
+      !RESERVED_BUCKET_SUFFIXES.some((suffix) => v.endsWith(suffix)),
+    rule: "a valid general purpose S3 bucket name",
   },
   expectedBucketOwner: {
     check: (v) => ACCOUNT_ID.test(v),
@@ -105,7 +126,11 @@ export function parseConfig(value: unknown): AppConfig {
 
   for (const key of Object.keys(record)) {
     if (!Object.hasOwn(FIELDS, key)) {
-      problems.push(`unknown field "${key}"`);
+      const shown =
+        key.length > MAX_UNKNOWN_FIELD_NAME
+          ? `${key.slice(0, MAX_UNKNOWN_FIELD_NAME)}...`
+          : key;
+      problems.push(`unknown field "${escapeForTerminal(shown)}"`);
     }
   }
 

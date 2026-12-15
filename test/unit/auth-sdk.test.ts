@@ -16,6 +16,7 @@ import {
   createSsoCredentialProvider,
   createStsClient,
   fetchCallerIdentity,
+  type CredentialProvider,
 } from "../../src/auth.ts";
 import type { AppConfig } from "../../src/config.ts";
 import { syntheticConfig } from "../fixtures.ts";
@@ -269,8 +270,11 @@ function captureSignedRequest(client: STSClient) {
 
 /** Answers the STS request in-process with a synthetic HTTP response. */
 function fakeStsClient(statusCode: number, xml: string) {
-  return (config: Pick<AppConfig, "profile" | "region">) => {
-    const client = createStsClient(config, providedCredentials);
+  return (
+    config: Pick<AppConfig, "profile" | "region">,
+    credentials: CredentialProvider,
+  ) => {
+    const client = createStsClient(config, credentials);
     client.middlewareStack.add(
       () => async () =>
         ({
@@ -318,7 +322,10 @@ describe("credential isolation", () => {
 
   it("does not fall back to ambient credentials when the SSO session is missing", async () => {
     writeAwsConfig(LEGACY_PROFILE);
-    const client = createStsClient(syntheticConfig);
+    const client = createStsClient(
+      syntheticConfig,
+      createSsoCredentialProvider(PROFILE),
+    );
     const captured = captureSignedRequest(client);
     const error = await client
       .send(new GetCallerIdentityCommand({}))
@@ -341,6 +348,7 @@ describe("credential isolation", () => {
     const xml = `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>${arn}</Arn><UserId>AROAEXAMPLE:user@example.com</UserId><Account>${syntheticConfig.accountId}</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>00000000-0000-0000-0000-000000000000</RequestId></ResponseMetadata></GetCallerIdentityResponse>`;
     const identity = await fetchCallerIdentity(
       syntheticConfig,
+      providedCredentials,
       fakeStsClient(200, xml),
     );
     expect(identity).toEqual({ account: syntheticConfig.accountId, arn });
@@ -350,6 +358,7 @@ describe("credential isolation", () => {
     const xml = `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>synthetic</Message></Error><RequestId>0</RequestId></ErrorResponse>`;
     const error = await fetchCallerIdentity(
       syntheticConfig,
+      providedCredentials,
       fakeStsClient(403, xml),
     ).catch((e: unknown) => e);
     expect((error as Error).name).toBe("AccessDenied");

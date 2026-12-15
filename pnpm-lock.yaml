@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@aws-sdk/client-s3':
+        specifier: 3.1190.0
+        version: 3.1190.0
       '@aws-sdk/client-sts':
         specifier: 3.1190.0
         version: 3.1190.0
@@ -47,6 +50,14 @@ importers:
         version: 5.1.2(@types/node@26.6.11)(@vitest/coverage-v8@5.1.2)(vite@8.4.2(@types/node@26.6.11))
 
 packages:
+
+  '@aws-sdk/checksums@3.1002.10':
+    resolution: {integrity: sha512-AIjpFxaRHjfiRFWpGUWiz6sssKaP0FR0Ehfkldf0xFaETvuhW/9cGN2x10wJfgiABLu8Evt9w8v/xMZe1uYLtQ==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-s3@3.1190.0':
+    resolution: {integrity: sha512-CwgTzWC+HDZ02EoHZlad2caiRhXHbcrjrOKq9EeXYAXMqPrmUepiX5d7S+2LxEbYOeb2GPPK/Xo31GzPl7T6aQ==}
+    engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-sts@3.1190.0':
     resolution: {integrity: sha512-B2RDPmJE/DLxTgt3Bj2OwBHgYHDJkiAEZkrpX/NaRDv2m8wtxe2MaUeQ2+IOvK8i/qRu2Aws9i2KaITFBfhFnA==}
@@ -94,6 +105,10 @@ packages:
 
   '@aws-sdk/credential-providers@3.1190.0':
     resolution: {integrity: sha512-UYSSy/CkJY3JvcutVBn39JFfkwkSTtK0RrkNd6BUhkuSz60a5MpNYLN23RvL2oXOvMqv5evecM0JpsW3mBc58A==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/middleware-sdk-s3@3.972.96':
+    resolution: {integrity: sha512-I9pJing7wUZxB/5eZfLaQPbRFC2sdVOh1bT7WnNTT+myP/i5/LVViRu6gqIxwQ/YQJhOvk7AVfTgtNWHxh1B5w==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/nested-clients@3.998.8':
@@ -1166,6 +1181,28 @@ packages:
 
 snapshots:
 
+  '@aws-sdk/checksums@3.1002.10':
+    dependencies:
+      '@aws-sdk/core': 3.982.0
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.0
+      '@smithy/types': 4.21.0
+      tslib: 2.9.1
+
+  '@aws-sdk/client-s3@3.1190.0':
+    dependencies:
+      '@aws-sdk/checksums': 3.1002.10
+      '@aws-sdk/core': 3.982.0
+      '@aws-sdk/credential-provider-node': 3.973.0
+      '@aws-sdk/middleware-sdk-s3': 3.972.96
+      '@aws-sdk/signature-v4-multi-region': 3.996.53
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.0
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.21.0
+      tslib: 2.9.1
+
   '@aws-sdk/client-sts@3.1190.0':
     dependencies:
       '@aws-sdk/core': 3.982.0
@@ -1299,6 +1336,15 @@ snapshots:
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.43.0
       '@smithy/credential-provider-imds': 4.6.0
+      '@smithy/types': 4.21.0
+      tslib: 2.9.1
+
+  '@aws-sdk/middleware-sdk-s3@3.972.96':
+    dependencies:
+      '@aws-sdk/core': 3.982.0
+      '@aws-sdk/signature-v4-multi-region': 3.996.53
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.0
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 

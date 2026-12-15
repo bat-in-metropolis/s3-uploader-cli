@@ -1,0 +1,121 @@
+/**
+ * Offline stand-ins for Amazon S3. No network access: commands are answered
+ * in-process from a synthetic list of object keys.
+ */
+import {
+  HeadBucketCommand,
+  ListObjectsV2Command,
+  type ListObjectsV2CommandInput,
+  type ListObjectsV2CommandOutput,
+} from "@aws-sdk/client-s3";
+import { vi } from "vitest";
+import type { S3Like } from "../src/s3.ts";
+import { syntheticConfig } from "./fixtures.ts";
+
+export type SentCommand = {
+  readonly name: string;
+  readonly input: Record<string, unknown>;
+};
+
+/** An error shaped like the SDK's: status in $metadata, raw response in a hidden $response. */
+export function sdkError(
+  name: string,
+  status: number,
+  headers: Record<string, string> = {},
+): Error {
+  const error = Object.assign(new Error("synthetic AWS error detail"), {
+    name,
+    $metadata: { httpStatusCode: status },
+  });
+  Object.defineProperty(error, "$response", {
+    value: { statusCode: status, headers },
+    enumerable: false,
+  });
+  return error;
+}
+
+/**
+ * Simulates ListObjectsV2 with Prefix, Delimiter "/", MaxKeys and continuation
+ * tokens over a flat key list, including S3's merged ordering of keys and
+ * common prefixes across pages.
+ */
+export function simulateList(
+  keys: readonly string[],
+  input: ListObjectsV2CommandInput,
+  pageSize = 1000,
+): ListObjectsV2CommandOutput {
+  const prefix = input.Prefix ?? "";
+  const entries = new Map<string, "key" | "prefix">();
+  for (const key of keys) {
+    if (!key.startsWith(prefix)) continue;
+    const rest = key.slice(prefix.length);
+    const slash = input.Delimiter === "/" ? rest.indexOf("/") : -1;
+    if (slash >= 0) entries.set(prefix + rest.slice(0, slash + 1), "prefix");
+    else entries.set(key, "key");
+  }
+  const sorted = [...entries.entries()].sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  const start = input.ContinuationToken ? Number(input.ContinuationToken) : 0;
+  const size = Math.min(input.MaxKeys ?? pageSize, pageSize);
+  const page = sorted.slice(start, start + size);
+  const truncated = start + size < sorted.length;
+  return {
+    $metadata: { httpStatusCode: 200 },
+    Contents: page
+      .filter(([, kind]) => kind === "key")
+      .map(([Key]) => ({ Key })),
+    CommonPrefixes: page
+      .filter(([, kind]) => kind === "prefix")
+      .map(([Prefix]) => ({ Prefix })),
+    KeyCount: page.length,
+    IsTruncated: truncated,
+    ...(truncated ? { NextContinuationToken: String(start + size) } : {}),
+  };
+}
+
+export type FakeS3Handler = (command: SentCommand) => unknown;
+
+/** Records every command and answers through the handler. */
+export function fakeS3(handler: FakeS3Handler) {
+  const sent: SentCommand[] = [];
+  const destroy = vi.fn();
+  const send = vi.fn(async (command: unknown) => {
+    const name =
+      command instanceof HeadBucketCommand
+        ? "HeadBucket"
+        : command instanceof ListObjectsV2Command
+          ? "ListObjectsV2"
+          : "OTHER";
+    const input = (command as { input: Record<string, unknown> }).input;
+    const entry = { name, input };
+    sent.push(entry);
+    const result = await handler(entry);
+    if (result instanceof Error) throw result;
+    return result;
+  });
+  return { client: { send, destroy } as unknown as S3Like, sent, destroy };
+}
+
+/** A bucket in the configured Region containing the given keys. */
+export function bucketWith(
+  keys: readonly string[],
+  pageSize = 1000,
+): FakeS3Handler {
+  return ({ name, input }) => {
+    if (name === "HeadBucket") {
+      return {
+        $metadata: { httpStatusCode: 200 },
+        BucketRegion: syntheticConfig.region,
+      };
+    }
+    if (name === "ListObjectsV2") {
+      return simulateList(
+        keys,
+        input as unknown as ListObjectsV2CommandInput,
+        pageSize,
+      );
+    }
+    return new Error(`unexpected command ${name}`);
+  };
+}

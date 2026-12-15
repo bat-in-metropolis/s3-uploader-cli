@@ -12,6 +12,7 @@ import {
   verifyIdentity,
   type AuthDependencies,
   type CallerIdentity,
+  type CredentialProvider,
   type SsoLoginResult,
   type StsLike,
 } from "../../src/auth.ts";
@@ -24,6 +25,14 @@ const IDENTITY: CallerIdentity = {
   account: syntheticConfig.accountId,
   arn: ARN,
 };
+
+/** A credential provider stand-in; tests compare these by object identity. */
+function fakeProvider(accessKeyId: string): CredentialProvider {
+  return (async () => ({
+    accessKeyId,
+    secretAccessKey: "synthetic-value",
+  })) as unknown as CredentialProvider;
+}
 
 function providerError(
   message: string,
@@ -311,6 +320,8 @@ describe("safeErrorLabel", () => {
 });
 
 describe("fetchCallerIdentity", () => {
+  const PROVIDER = fakeProvider("SYNTHETIC-KEY-A");
+
   function fakeClient(send: StsLike["send"]) {
     const client = { send: vi.fn(send), destroy: vi.fn() };
     return { client, makeClient: vi.fn(() => client) };
@@ -324,9 +335,9 @@ describe("fetchCallerIdentity", () => {
       $metadata: {},
     }));
     await expect(
-      fetchCallerIdentity(syntheticConfig, makeClient),
+      fetchCallerIdentity(syntheticConfig, PROVIDER, makeClient),
     ).resolves.toEqual(IDENTITY);
-    expect(makeClient).toHaveBeenCalledWith(syntheticConfig);
+    expect(makeClient).toHaveBeenCalledWith(syntheticConfig, PROVIDER);
     expect(client.destroy).toHaveBeenCalledOnce();
   });
 
@@ -336,7 +347,7 @@ describe("fetchCallerIdentity", () => {
       $metadata: {},
     }));
     await expect(
-      fetchCallerIdentity(syntheticConfig, makeClient),
+      fetchCallerIdentity(syntheticConfig, PROVIDER, makeClient),
     ).rejects.toMatchObject({
       kind: "identity",
     });
@@ -345,9 +356,9 @@ describe("fetchCallerIdentity", () => {
   it("destroys the client when the request fails", async () => {
     const failure = providerError("Token is expired.");
     const { client, makeClient } = fakeClient(() => Promise.reject(failure));
-    await expect(fetchCallerIdentity(syntheticConfig, makeClient)).rejects.toBe(
-      failure,
-    );
+    await expect(
+      fetchCallerIdentity(syntheticConfig, PROVIDER, makeClient),
+    ).rejects.toBe(failure);
     expect(client.destroy).toHaveBeenCalledOnce();
   });
 });
@@ -363,13 +374,21 @@ describe("authenticate", () => {
   ) {
     const queue = [...identities];
     const notices: string[] = [];
+    const providers: CredentialProvider[] = [];
     const d = {
-      getCallerIdentity: vi.fn(async () => {
-        const next = queue.shift();
-        if (next === undefined) throw new Error("unexpected call");
-        if (next instanceof Error) throw next;
-        return next;
+      createCredentials: vi.fn<AuthDependencies["createCredentials"]>(() => {
+        const provider = fakeProvider(`SYNTHETIC-KEY-${providers.length + 1}`);
+        providers.push(provider);
+        return provider;
       }),
+      getCallerIdentity: vi.fn<AuthDependencies["getCallerIdentity"]>(
+        async () => {
+          const next = queue.shift();
+          if (next === undefined) throw new Error("unexpected call");
+          if (next instanceof Error) throw next;
+          return next;
+        },
+      ),
       isInteractive: vi.fn(() => true),
       confirmLogin: vi.fn(async () => true),
       runLogin: vi.fn(async (): Promise<SsoLoginResult> => ({
@@ -380,24 +399,50 @@ describe("authenticate", () => {
       }),
       ...overrides,
     };
-    return { d, notices };
+    return { d, notices, providers };
   }
 
   it("reuses a valid session without prompting", async () => {
-    const { d } = deps([IDENTITY]);
-    await expect(authenticate(syntheticConfig, d)).resolves.toStrictEqual({
+    const { d, providers } = deps([IDENTITY]);
+    const session = await authenticate(syntheticConfig, d);
+    expect(session.identity).toStrictEqual({
       accountId: syntheticConfig.accountId,
       permissionSet: syntheticConfig.permissionSet,
     });
     expect(d.getCallerIdentity).toHaveBeenCalledOnce();
     expect(d.confirmLogin).not.toHaveBeenCalled();
     expect(d.runLogin).not.toHaveBeenCalled();
+    // The provider that passed verification is the one handed back for S3.
+    expect(d.createCredentials).toHaveBeenCalledExactlyOnceWith("example-sso");
+    expect(d.getCallerIdentity).toHaveBeenCalledWith(
+      syntheticConfig,
+      providers[0],
+    );
+    expect(session.credentials).toBe(providers[0]);
+  });
+
+  it("returns the renewed provider, never the one that failed", async () => {
+    const { d, providers } = deps([SESSION_ERROR, IDENTITY]);
+    const session = await authenticate(syntheticConfig, d);
+    expect(providers).toHaveLength(2);
+    expect(d.getCallerIdentity).toHaveBeenNthCalledWith(
+      1,
+      syntheticConfig,
+      providers[0],
+    );
+    expect(d.getCallerIdentity).toHaveBeenNthCalledWith(
+      2,
+      syntheticConfig,
+      providers[1],
+    );
+    expect(session.credentials).toBe(providers[1]);
+    expect(session.credentials).not.toBe(providers[0]);
   });
 
   it("renews an expired session with consent and retries with a fresh lookup", async () => {
     const { d, notices } = deps([SESSION_ERROR, IDENTITY]);
     await expect(authenticate(syntheticConfig, d)).resolves.toMatchObject({
-      accountId: syntheticConfig.accountId,
+      identity: { accountId: syntheticConfig.accountId },
     });
     expect(d.confirmLogin).toHaveBeenCalledWith(
       'Run "aws sso login --profile example-sso" now?',

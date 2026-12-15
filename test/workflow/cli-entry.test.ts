@@ -78,8 +78,25 @@ describe("bb-upload entry point", () => {
     expect((await run([])).code).toBe(2);
   });
 
-  it("explains a missing configuration file at the default path", async () => {
+  it("exits 2 without a terminal or --dest, before reading configuration", async () => {
     const result = await run(["report.pdf"]);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe(
+      'bb-upload: no terminal is available for folder navigation. Use --dest <prefix> ("/" for the bucket root).\n',
+    );
+  });
+
+  it("rejects an invalid --dest before reading configuration", async () => {
+    const result = await run(["report.pdf", "--dest", "a//b"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toBe(
+      'bb-upload: invalid --dest: the destination contains an empty folder name ("//").\n',
+    );
+  });
+
+  it("explains a missing configuration file at the default path", async () => {
+    const result = await run(["report.pdf", "--dest", "reports/"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
       `Configuration file not found: ${join(home, ".config", "bb-upload", "config.json")}`,
@@ -92,7 +109,9 @@ describe("bb-upload entry point", () => {
       ...syntheticConfig,
       accountId: "synthetic-bad-value",
     });
-    const result = await run(["report.pdf"], { XDG_CONFIG_HOME: xdg });
+    const result = await run(["report.pdf", "--dest", "reports/"], {
+      XDG_CONFIG_HOME: xdg,
+    });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
       "accountId must be a 12-digit AWS account ID",
@@ -109,7 +128,7 @@ describe("bb-upload entry point", () => {
       join(home, ".aws", "config"),
       `[profile ${syntheticConfig.profile}]\nsso_start_url = https://example.invalid/start\nsso_region = us-west-2\nsso_account_id = ${syntheticConfig.accountId}\nsso_role_name = ${syntheticConfig.permissionSet}\n`,
     );
-    const result = await run(["report.pdf"], {
+    const result = await run(["report.pdf", "--dest", "reports/"], {
       XDG_CONFIG_HOME: xdg,
       AWS_ACCESS_KEY_ID: "SYNTHETIC-AMBIENT-KEY-ID",
       AWS_SECRET_ACCESS_KEY: "synthetic-ambient-value",
@@ -124,7 +143,9 @@ describe("bb-upload entry point", () => {
   it("reports a profile that is not configured for SSO", async () => {
     const xdg = join(home, "xdg");
     writeAppConfig(xdg, syntheticConfig);
-    const result = await run(["report.pdf"], { XDG_CONFIG_HOME: xdg });
+    const result = await run(["report.pdf", "--dest", "reports/"], {
+      XDG_CONFIG_HOME: xdg,
+    });
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
       `AWS profile ${syntheticConfig.profile} is missing or is not configured for IAM Identity Center`,

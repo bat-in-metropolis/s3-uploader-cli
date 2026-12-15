@@ -233,13 +233,20 @@ export function createSsoCredentialProvider(profile: string) {
 }
 
 /**
+ * A memoizing SSO credential provider. The instance that passed identity
+ * verification is reused by every later AWS client, so S3 requests are signed
+ * with the same cached role credentials that STS verified.
+ */
+export type CredentialProvider = ReturnType<typeof createSsoCredentialProvider>;
+
+/**
  * Explicit credentials replace the SDK default chain, so ambient keys such as
  * AWS_ACCESS_KEY_ID are never consulted. Region and profile are explicit, and
  * configured endpoint overrides (AWS_ENDPOINT_URL*) are ignored.
  */
 export function createStsClient(
   config: Pick<AppConfig, "profile" | "region">,
-  credentials = createSsoCredentialProvider(config.profile),
+  credentials: CredentialProvider,
 ): STSClient {
   return new STSClient({
     region: config.region,
@@ -256,14 +263,16 @@ export interface StsLike {
   destroy(): void;
 }
 
-/** Creates a fresh provider and client on every call so a renewed session is picked up. */
+/** Calls GetCallerIdentity with the given provider through a short-lived STS client. */
 export async function fetchCallerIdentity(
   config: Pick<AppConfig, "profile" | "region">,
+  credentials: CredentialProvider,
   makeClient: (
     config: Pick<AppConfig, "profile" | "region">,
+    credentials: CredentialProvider,
   ) => StsLike = createStsClient,
 ): Promise<CallerIdentity> {
-  const client = makeClient(config);
+  const client = makeClient(config, credentials);
   try {
     const output = await client.send(new GetCallerIdentityCommand({}));
     if (!output.Account || !output.Arn) {
@@ -361,7 +370,11 @@ export async function confirmSsoLogin(
 // Authentication workflow
 
 export interface AuthDependencies {
-  readonly getCallerIdentity: (config: AppConfig) => Promise<CallerIdentity>;
+  readonly createCredentials: (profile: string) => CredentialProvider;
+  readonly getCallerIdentity: (
+    config: AppConfig,
+    credentials: CredentialProvider,
+  ) => Promise<CallerIdentity>;
   readonly isInteractive: () => boolean;
   readonly confirmLogin: (message: string) => Promise<boolean>;
   readonly runLogin: (profile: string) => Promise<SsoLoginResult>;
@@ -369,7 +382,9 @@ export interface AuthDependencies {
 }
 
 export const defaultAuthDependencies: AuthDependencies = {
-  getCallerIdentity: (config) => fetchCallerIdentity(config),
+  createCredentials: createSsoCredentialProvider,
+  getCallerIdentity: (config, credentials) =>
+    fetchCallerIdentity(config, credentials),
   isInteractive: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
   confirmLogin: confirmSsoLogin,
   runLogin: (profile) => runSsoLogin(profile),
@@ -462,28 +477,38 @@ async function renewSession(
   }
 }
 
+export interface AuthenticatedSession {
+  readonly identity: VerifiedIdentity;
+  /** The provider instance whose credentials passed verification. Reuse it for every AWS client. */
+  readonly credentials: CredentialProvider;
+}
+
 /**
  * Resolves credentials from the configured SSO profile, renews a missing or
  * expired session once with the user's consent, and verifies the account and
- * permission set. Any other failure stops without retrying.
+ * permission set. Any other failure stops without retrying. Returns the
+ * verified identity together with the provider that produced it.
  */
 export async function authenticate(
   config: AppConfig,
   deps: AuthDependencies = defaultAuthDependencies,
-): Promise<VerifiedIdentity> {
+): Promise<AuthenticatedSession> {
+  let credentials = deps.createCredentials(config.profile);
   let identity: CallerIdentity;
   try {
-    identity = await deps.getCallerIdentity(config);
+    identity = await deps.getCallerIdentity(config, credentials);
   } catch (error) {
     if (error instanceof AuthError || classifyAwsError(error) !== "session") {
       throw toAuthError(error, config, false);
     }
     await renewSession(config, deps);
+    // A provider caches failures briefly, so the renewed session gets a new one.
+    credentials = deps.createCredentials(config.profile);
     try {
-      identity = await deps.getCallerIdentity(config);
+      identity = await deps.getCallerIdentity(config, credentials);
     } catch (retryError) {
       throw toAuthError(retryError, config, true);
     }
   }
-  return verifyIdentity(identity, config);
+  return { identity: verifyIdentity(identity, config), credentials };
 }

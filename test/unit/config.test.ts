@@ -70,6 +70,34 @@ describe("parseConfig", () => {
     expect(error.message).not.toContain("synthetic-sensitive-value");
   });
 
+  it("escapes control characters in unknown field names", () => {
+    const error = captureConfigError(() =>
+      parseConfig({ ...syntheticConfig, "evil\u001b[2J\u202eName": 1 }),
+    );
+    expect(error.message).not.toContain("\u001b");
+    expect(error.message).not.toContain("\u202e");
+    expect(error.message).toContain(
+      'unknown field "evil\\u{1b}[2J\\u{202e}Name"',
+    );
+  });
+
+  it("truncates long unknown field names", () => {
+    const error = captureConfigError(() =>
+      parseConfig({ ...syntheticConfig, ["k".repeat(500)]: 1 }),
+    );
+    expect(error.message).toContain(`unknown field "${"k".repeat(64)}..."`);
+    expect(error.message).not.toContain("k".repeat(65));
+  });
+
+  it("accepts a Unicode account display name", () => {
+    expect(
+      parseConfig({
+        ...syntheticConfig,
+        accountName: "Exemple compte \u00e9t\u00e9 \u6587\u66f8",
+      }).accountName,
+    ).toBe("Exemple compte \u00e9t\u00e9 \u6587\u66f8");
+  });
+
   it("rejects non-string values", () => {
     const error = captureConfigError(() =>
       parseConfig({ ...syntheticConfig, accountId: 111111111111 }),
@@ -95,6 +123,14 @@ describe("parseConfig", () => {
     ["bucket", "double..dot"],
     ["bucket", "192.168.0.1"],
     ["bucket", "-leading-dash"],
+    ["bucket", "example-bucket--x-s3"],
+    ["bucket", "example-bucket--table-s3"],
+    ["bucket", "example-alias-s3alias"],
+    ["bucket", "example-bucket--ol-s3"],
+    ["accountName", "Example\u001b[2J account"],
+    ["accountName", "Example\u202e account"],
+    ["accountName", "Example\u200b"],
+    ["accountName", "Line\nbreak"],
     ["expectedBucketOwner", "not-an-account"],
   ])("rejects %s value %j without echoing it", (field, value) => {
     const error = captureConfigError(() =>

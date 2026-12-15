@@ -27,6 +27,7 @@
     "format:check": "prettier --check ."
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1190.0",
     "@aws-sdk/client-sts": "3.1190.0",
     "@aws-sdk/credential-providers": "3.1190.0",
     "@inquirer/prompts": "10.0.0",
