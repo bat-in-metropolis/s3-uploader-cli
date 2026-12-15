@@ -1,0 +1,133 @@
+/**
+ * Runs the real executable entry point (node src/cli.ts) as a child process
+ * with a minimal synthetic environment: a temporary HOME, no inherited AWS_*
+ * variables, and a non-interactive stdin. No test here reaches AWS.
+ */
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import manifest from "../../package.json" with { type: "json" };
+import { syntheticConfig } from "../fixtures.ts";
+
+const ENTRY = resolve(import.meta.dirname, "../../src/cli.ts");
+let home: string;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "bb-upload-cli-"));
+});
+
+afterEach(() => {
+  rmSync(home, { recursive: true, force: true });
+});
+
+function run(args: string[], extraEnv: Record<string, string> = {}) {
+  const env: Record<string, string> = {
+    PATH: process.env["PATH"] ?? "",
+    HOME: home,
+    AWS_CONFIG_FILE: join(home, ".aws", "config"),
+    AWS_SHARED_CREDENTIALS_FILE: join(home, ".aws", "credentials"),
+    ...extraEnv,
+  };
+  return new Promise<{ code: number; stdout: string; stderr: string }>(
+    (done) => {
+      const child = execFile(
+        process.execPath,
+        [ENTRY, ...args],
+        { env, timeout: 20_000 },
+        (error, stdout, stderr) => {
+          const code = error
+            ? typeof error.code === "number"
+              ? error.code
+              : -1
+            : 0;
+          done({ code, stdout, stderr });
+        },
+      );
+      child.stdin?.end();
+    },
+  );
+}
+
+function writeAppConfig(dir: string, config: unknown) {
+  mkdirSync(join(dir, "bb-upload"), { recursive: true });
+  writeFileSync(join(dir, "bb-upload", "config.json"), JSON.stringify(config));
+}
+
+describe("bb-upload entry point", () => {
+  it("prints help with no configuration and junk AWS settings", async () => {
+    const result = await run(["--help"], {
+      AWS_PROFILE: "does-not-exist",
+      AWS_ACCESS_KEY_ID: "SYNTHETIC-AMBIENT-KEY-ID",
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Usage: bb-upload [options] <file>");
+  });
+
+  it("prints the version with no configuration", async () => {
+    const result = await run(["--version"]);
+    expect(result).toEqual({
+      code: 0,
+      stdout: `${manifest.version}\n`,
+      stderr: "",
+    });
+  });
+
+  it("exits 2 for invalid arguments", async () => {
+    expect((await run([])).code).toBe(2);
+  });
+
+  it("explains a missing configuration file at the default path", async () => {
+    const result = await run(["report.pdf"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      `Configuration file not found: ${join(home, ".config", "bb-upload", "config.json")}`,
+    );
+  });
+
+  it("reads configuration from an absolute XDG_CONFIG_HOME and rejects invalid values", async () => {
+    const xdg = join(home, "xdg");
+    writeAppConfig(xdg, {
+      ...syntheticConfig,
+      accountId: "synthetic-bad-value",
+    });
+    const result = await run(["report.pdf"], { XDG_CONFIG_HOME: xdg });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      "accountId must be a 12-digit AWS account ID",
+    );
+    expect(result.stderr).toContain(join(xdg, "bb-upload", "config.json"));
+    expect(result.stderr).not.toContain("synthetic-bad-value");
+  });
+
+  it("reports a missing SSO session without prompting when stdin is not a terminal", async () => {
+    const xdg = join(home, "xdg");
+    writeAppConfig(xdg, syntheticConfig);
+    mkdirSync(join(home, ".aws"), { recursive: true });
+    writeFileSync(
+      join(home, ".aws", "config"),
+      `[profile ${syntheticConfig.profile}]\nsso_start_url = https://example.invalid/start\nsso_region = us-west-2\nsso_account_id = ${syntheticConfig.accountId}\nsso_role_name = ${syntheticConfig.permissionSet}\n`,
+    );
+    const result = await run(["report.pdf"], {
+      XDG_CONFIG_HOME: xdg,
+      AWS_ACCESS_KEY_ID: "SYNTHETIC-AMBIENT-KEY-ID",
+      AWS_SECRET_ACCESS_KEY: "synthetic-ambient-value",
+    });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe(
+      `bb-upload: The SSO session for profile ${syntheticConfig.profile} is missing or expired. Run: aws sso login --profile ${syntheticConfig.profile}\n`,
+    );
+  });
+
+  it("reports a profile that is not configured for SSO", async () => {
+    const xdg = join(home, "xdg");
+    writeAppConfig(xdg, syntheticConfig);
+    const result = await run(["report.pdf"], { XDG_CONFIG_HOME: xdg });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      `AWS profile ${syntheticConfig.profile} is missing or is not configured for IAM Identity Center`,
+    );
+  });
+});

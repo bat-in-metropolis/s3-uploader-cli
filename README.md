@@ -1,6 +1,6 @@
 # bb-upload
 
-A TypeScript CLI for uploading one local document to Amazon S3. The foundation release supports help and version output. File uploads, AWS authentication, folder browsing, dry run, clipboard support, and global installation are planned for subsequent phases. The executable currently makes no AWS requests.
+A TypeScript CLI for uploading one local document to Amazon S3. The current release loads machine-local configuration, resolves AWS credentials from an existing IAM Identity Center (SSO) profile, and verifies the signed-in account and permission set with STS GetCallerIdentity. It then reports that upload support is not available yet. File uploads, folder browsing, dry run, clipboard support, and global installation are planned for subsequent phases. The only AWS request the CLI makes is the read-only GetCallerIdentity (plus the SSO credential exchange and token refresh that the SDK performs).
 
 ## Run locally
 
@@ -15,7 +15,7 @@ nvm exec 26.14.0 pnpm start --version
 
 `pnpm dev` uses Node's native TypeScript support. `pnpm build` compiles ESM with plain `tsc` and marks the macOS executable `dist/cli.js` runnable. Rebuild after editing source to update `pnpm start`. The package bin name is `bb-upload`. Its current development shebang uses the active Node. The later global install will bind the command to the pinned runtime and verify it from an older-Node project.
 
-Help and version exit with 0, invalid arguments with 2, and a file argument with 1 while upload support is unavailable.
+Help and version exit with 0 and never load configuration or contact AWS. Invalid arguments exit with 2. Every other outcome exits with 1 while upload support is unavailable, including a successful identity check.
 
 ## Development checks
 
@@ -29,13 +29,38 @@ Use the pinned runtime for each command, for example `nvm exec 26.14.0 pnpm test
 | `pnpm lint`                         | Check ESLint rules                                                         |
 | `pnpm format` / `pnpm format:check` | Apply or verify Prettier formatting                                        |
 
-`src/cli.ts` parses arguments, directs output to stdout or stderr, and returns an exit status. Only the executable entry sets the process exit code. Tests in `test/unit/` invoke the same parser with captured output. Later workflow tests will mock the AWS SDK. Vitest discovers tests only under `test/`.
+`src/cli.ts` parses arguments, then loads configuration (`src/config.ts`) and authenticates (`src/auth.ts`). `runCli` is asynchronous, never rejects, and returns the exit status. Only the executable entry sets the process exit code. Source files import each other with `.ts` specifiers so `node src/cli.ts` runs directly; `tsc` rewrites them to `.js` (`rewriteRelativeImportExtensions`).
 
-## Planned local configuration
+Vitest discovers tests only under `test/`, and none of them contact AWS:
 
-The planned config path is `$XDG_CONFIG_HOME/bb-upload/config.json` when the XDG base is absolute, otherwise `~/.config/bb-upload/config.json`. The foundation does not load this file. [config.example.json](config.example.json) illustrates the settings using fictional values. The caller account and expected bucket owner are independent. Verify a candidate owner using read-only HeadBucket with ExpectedBucketOwner before live use.
+- `test/unit/config.test.ts`, `test/unit/auth.test.ts` and `test/unit/cli.test.ts` exercise the modules with injected fakes.
+- `test/unit/auth-sdk.test.ts` runs the pinned AWS SDK against a temporary synthetic home directory and in-process HTTP responses. It pins the error classification to the SDK's real messages and checks that ambient credentials and endpoint overrides are ignored.
+- `test/workflow/cli-entry.test.ts` runs `node src/cli.ts` as a child process with a synthetic environment.
 
-Keep actual settings outside the checkout. The planned credential source is the existing IAM Identity Center profile via the SDK's explicit `fromSSO` provider. The AWS CLI handles interactive SSO login. Account and destination settings identify the intended resources and must never contain credentials.
+## Local configuration
+
+The config path is `$XDG_CONFIG_HOME/bb-upload/config.json` when `XDG_CONFIG_HOME` is an absolute path, otherwise `~/.config/bb-upload/config.json`. [config.example.json](config.example.json) shows the seven required fields with fictional values. Validation is strict: every field is required, unknown fields are rejected, and each value is checked against its AWS format (12-digit account IDs, permission set name rules, Region code, S3 bucket name rules, and a profile name that cannot start with `-`). Error messages name the file, field and rule but never repeat configured values or file contents.
+
+The caller account (`accountId`) and the bucket owner (`expectedBucketOwner`) are independent settings, and the owner is never derived from the caller. Every S3 request that supports it will send `ExpectedBucketOwner` (see `bucketRequestParams` in `src/config.ts`). Before relying on a candidate owner, verify it yourself with a read-only request:
+
+```sh
+aws s3api head-bucket --bucket <bucket> --expected-bucket-owner <owner-account-id> --profile <profile>
+```
+
+A 403 response means the bucket does not belong to that account or the role cannot read it.
+
+Keep actual settings outside the checkout. Account and destination settings identify the intended resources and must never contain credentials.
+
+## AWS authentication
+
+Credentials come only from the configured profile, through the SDK's `fromSSO` provider, passed explicitly to the STS client. Ambient credentials (`AWS_ACCESS_KEY_ID` and similar), `AWS_PROFILE`, and endpoint overrides (`AWS_ENDPOINT_URL*`) do not affect the identity or endpoint. The SDK and the AWS CLI manage their own token caches; bb-upload never reads or edits them.
+
+After GetCallerIdentity succeeds, bb-upload parses the assumed-role ARN strictly and requires:
+
+- the returned account and the account inside the ARN both equal `accountId`;
+- the role name equals `AWSReservedSSO_<permissionSet>_<suffix>` exactly, where the suffix is 16 lowercase hexadecimal characters. AWS documents the suffix only as unique; this format comes from its published examples. A different format fails closed.
+
+When the SSO session is missing or expired, and only then, bb-upload asks (default No) whether to run `aws sso login --profile <profile>`. It runs the AWS CLI with separate arguments and no shell, then creates a new credential provider and client and verifies once more. Without a terminal it prints the command instead of prompting. Access denial, network failures, profile problems, identity mismatches, and unrecognised errors stop without offering login. Error output shows AWS error names only, never raw messages or credentials.
 
 ## Live-test policy design
 
