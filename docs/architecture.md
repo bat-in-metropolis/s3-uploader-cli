@@ -1,0 +1,242 @@
+# Architecture and engineering decisions
+
+This file keeps the design context across coding-agent sessions. It records
+what is implemented, which decisions the project owner has approved, and which
+are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
+(usage and behaviour) take precedence over this summary if they disagree.
+
+## Status
+
+| Phase | Scope                                                                    | State                                    |
+| ----- | ------------------------------------------------------------------------ | ---------------------------------------- |
+| 0–2   | Environment audit, architecture, TypeScript foundation                   | Done (foundation commit `e731aac`)       |
+| 3     | Configuration, SSO credentials, STS identity verification                | Approved (`c0c266f`)                     |
+| 4     | Read-only S3: bucket owner and Region check, folder navigation, `--dest` | Approved (`2dd4e7a`)                     |
+| 5     | Local file validation, confirmation, conditional upload                  | Implemented; in review, not yet approved |
+| 6     | Object overview, object URL, clipboard                                   | Not started                              |
+| 7     | QA, security review, live integration tests under `live-policy.json`     | Not started                              |
+| 8     | Global installation with a pinned runtime, acceptance                    | Not started                              |
+
+Each phase is approved separately by the project owner after an independent
+review. Work does not start on a phase before that approval.
+
+**Not recorded:** the original Phase 1 design document was produced in an
+earlier tool and is not in this repository or its history. Requirements are
+taken only from the decisions listed below, `AGENTS.md`, and `README.md`. Do
+not reconstruct or assume missing Phase 1 details.
+
+## Modules
+
+| Module               | Responsibility                                                                                                       |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `src/cli.ts`         | Argument parsing, run order, output, exit status, resource cleanup. `runCli` never rejects.                          |
+| `src/config.ts`      | Machine-local configuration discovery (`XDG_CONFIG_HOME` or `~/.config/bb-upload/config.json`) and strict validation |
+| `src/auth.ts`        | SSO credential provider, STS identity verification, SSO renewal, write authorization                                 |
+| `src/s3.ts`          | S3 client, HeadBucket owner and Region check, ListObjectsV2 listing and prefix status (read-only)                    |
+| `src/destination.ts` | `--dest` validation, folder navigation state, object key construction, display escaping                              |
+| `src/local-file.ts`  | Path resolution, file validation, SHA-256, change detection, the open file handle                                    |
+| `src/upload.ts`      | The only write: one conditional PutObject and outcome classification                                                 |
+| `src/terminal.ts`    | Default-No confirmation prompt and terminal escaping                                                                 |
+
+External effects (AWS clients, prompts, file access, output) are injected
+through `CliDependencies` and `AuthDependencies`, so tests replace them with
+fakes. There are no classes beyond error types, and no framework.
+
+## Run order
+
+1. Parse arguments; validate `--dest`; require a terminal unless this is a
+   `--dest` dry run (exit 2).
+2. Open and validate the local file and the typed object key (before any
+   configuration or AWS work).
+3. Load configuration. Resolve the SSO profile's credentials and verify the
+   account and permission set with STS GetCallerIdentity.
+4. HeadBucket with `ExpectedBucketOwner`; compare the `x-amz-bucket-region`
+   header with the configured Region.
+5. Check the typed `--dest` or navigate folders (ListObjectsV2, `Delimiter` `/`).
+6. Build the object key and print the full summary. A dry run stops here (exit 0).
+7. Confirm (extra question for new or unverified destinations; default No).
+8. `authorizeWrite`: resolve one credential snapshot, verify it with STS, and
+   pin the write client to it. A renewed SSO session returns to step 7.
+9. Write client (`maxAttempts` 1): HeadBucket again, then check that the
+   local file is unchanged.
+10. One PutObject. Report uploaded, rejected or uncertain.
+11. Release the stream, clients and file. Cleanup failures are warnings only.
+
+## Authentication
+
+- **Credential source:** only the configured profile, through
+  `fromSSO({ profile })`. The provider is passed explicitly to every client,
+  so ambient `AWS_ACCESS_KEY_ID` or `AWS_PROFILE` values are never used.
+  Endpoint overrides (`AWS_ENDPOINT_URL*`) are ignored.
+- **Identity check:** the STS account must equal `accountId`, and the
+  assumed-role ARN is parsed strictly. Its account must also equal
+  `accountId`, and its role name must be `AWSReservedSSO_<permissionSet>_`
+  followed by 16 lowercase hexadecimal characters. That suffix format is
+  inferred from AWS examples and was confirmed once against the real role.
+  If AWS changes it, verification fails closed.
+- **Renewal:** offered only for recognised session conditions (exact
+  messages from the pinned SDK), only with a terminal, and only with consent.
+  It runs `aws sso login --profile <profile>` with separate arguments and no
+  shell. Access denials, network errors, profile problems, identity
+  mismatches and unknown errors stop without offering sign-in.
+- **Write authorization:** after confirmation, the verified provider is
+  resolved once. The snapshot must stay valid at least 5 more minutes, is
+  verified with STS, and is then used through a fixed provider for the write
+  client. The upload is therefore signed with exactly the credentials STS
+  accepted. A renewal at this point needs a new confirmation.
+- **Never:** inspect, copy or print credential files, SSO token caches,
+  credentials or session names.
+
+## Destinations
+
+- Navigation lists one level at a time and never the whole bucket. It follows
+  continuation tokens up to five pages per load, removes duplicate folders,
+  and treats a folder marker as a visible folder. Prefixes are kept exactly as
+  S3 returns them; only their display is escaped.
+- A typed `--dest`: `/` is the root. A missing trailing `/` is added. Empty,
+  `.` and `..` segments, edge whitespace, `\` and control or formatting
+  characters are rejected. Nothing is normalised, trimmed or case-folded.
+- Status: existing folder, new or empty folder (nothing visible), or
+  unverified (listing not permitted). A failed listing never means "does not
+  exist"; network and other failures stop the run.
+
+## Local file
+
+- **Path forms:** absolute, relative, `~` and `~/…`. `~user` and paths ending
+  in `/` are rejected.
+- **Checks:**
+  - `lstat` rejects a final-component symbolic link, folders and non-regular
+    files. Links in parent folders are allowed.
+  - The file is opened with `O_NOFOLLOW | O_NONBLOCK`, and its device and
+    inode must match.
+  - The size must be above 0 and at most 104,857,600 bytes (100 MiB).
+- **Fingerprint:** the SHA-256 is computed from the open handle. The handle
+  stays open, and the upload streams from it.
+- **Before the write:** the path must still name the same inode, and the
+  size, mtime and ctime must be unchanged. During the upload, S3 rejects
+  changed bytes through `ChecksumSHA256`.
+- **Object key:** prefix plus file name, unchanged, at most 1,024 UTF-8 bytes.
+  The same check (`buildObjectKey`) applies to `--dest` and navigation; a
+  navigated folder that cannot produce a valid key is shown but disabled.
+
+## Upload
+
+- **The request:** one `PutObjectCommand` with exactly `Bucket`,
+  `ExpectedBucketOwner`, `Key`, `Body`, `ContentLength`, `ContentType`,
+  `ChecksumSHA256` and `IfNoneMatch: "*"`.
+- **What it never sends:** an ACL, grants, encryption, storage class,
+  tagging, object lock or metadata. It never uses multipart.
+- **How the condition works:** `If-None-Match: *` is evaluated atomically by
+  S3 against the key's current version. An existing current object gives 412,
+  so nothing is replaced. In a versioned bucket where the current version is a
+  delete marker, the write succeeds and becomes the new current version; older
+  versions are untouched. A concurrent conflicting operation can give 409.
+  There is no separate existence check, and none is relied on.
+- **No retries:** the write client allows one attempt, and the SDK also never
+  retries a streamed body.
+- **Outcomes:**
+
+  | Outcome   | Cases                                                                                             | Exit |
+  | --------- | ------------------------------------------------------------------------------------------------- | ---- |
+  | Uploaded  | 2xx                                                                                               | 0    |
+  | Rejected  | 412, 409, BadDigest, InvalidDigest, IncompleteBody, 403, other 4xx, Region mismatch, nothing sent | 1    |
+  | Uncertain | 5xx, 2xx with an unreadable response, no response after sending                                   | 3    |
+
+- **Uncertain outcome:** the operator is told to check whether the exact key
+  exists and holds this file before deciding to upload again. The object
+  address, size and SHA-256 are printed for that check.
+
+## Dry run
+
+`--dry-run` runs steps 1–6, prints the summary, sends no PutObject, asks
+nothing, and exits 0. It works without a terminal when `--dest` is given. It
+does not test PutObject permission and does not guarantee that an upload would
+succeed. Nothing is ever written to test permissions.
+
+## Exit status
+
+| Status | Meaning                                                                                       |
+| ------ | --------------------------------------------------------------------------------------------- |
+| 0      | Uploaded, dry run completed, help, version                                                    |
+| 1      | Nothing was uploaded: refused, rejected, failed or cancelled (including Ctrl+C in a prompt)   |
+| 2      | Usage: invalid arguments, invalid `--dest` or object key, no terminal (before file or config) |
+| 3      | Upload outcome unknown                                                                        |
+
+## Safety constraints
+
+- **AWS operations:** only GetCallerIdentity, HeadBucket, ListObjectsV2, and
+  PutObject after confirmation. `test/unit/aws-command-allowlist.test.ts`
+  enforces this list on `src/` and `dist/`.
+- **Never:**
+  - overwrite, replace or delete objects;
+  - change buckets, IAM, ACLs, encryption, profiles or SSO configuration;
+  - create access keys.
+- **Tests stay offline:** routine tests never contact AWS. The real SDK is
+  exercised with in-process responses.
+- **Live writes:**
+  - No automated live-upload runner exists.
+  - `live-policy.json` enforcement is planned for Phase 7.
+  - Until then, a live write is run only by the operator, only into
+    `dev-sandbox/s3-uploader/`, with a unique synthetic file, after separate
+    explicit approval for that write.
+  - Test objects are never deleted automatically.
+- **Repository:** no real account IDs, bucket names, permission sets,
+  profiles, Regions, SSO URLs or personal identifiers in tracked files or
+  commit messages. Real configuration lives only outside the checkout.
+
+## Decisions
+
+### Approved by the project owner
+
+| Decision                                                                        | Approved       |
+| ------------------------------------------------------------------------------- | -------------- |
+| Hand-written configuration validator (no schema library)                        | Phase 3        |
+| Help and version independent of configuration and AWS                           | Phase 3        |
+| Session name not retained or printed                                            | Phase 3        |
+| Bucket Region verified from HeadBucket metadata; GetBucketLocation not required | Phase 4        |
+| Phase sequence 0–8 as listed above                                              | Phase 3 review |
+| Dry run exits 0                                                                 | Phase 5 review |
+| Unknown upload outcome exits 3                                                  | Phase 5 review |
+| Extra confirmation for new or unverified destinations                           | Phase 5 review |
+| Reject final-component symbolic links, allow links in parent folders            | Phase 5 review |
+| 100 MiB file-size limit                                                         | Phase 5        |
+| Built-in content-type table (no dependency)                                     | Phase 5 review |
+| Keep the file handle open; SHA-256 checksum validation by S3                    | Phase 5 review |
+
+### Implemented in response to the Phase 5 review (pending approval)
+
+- The write is signed with one STS-verified credential snapshot. Credentials
+  expiring within 5 minutes are refused; a renewal requires confirming again.
+- Cleanup failures are separate warnings and never change the result.
+- The uncertain-outcome message tells the operator to verify the exact object
+  before retrying.
+- The dry-run message states that PutObject permission was not tested.
+
+### Unresolved
+
+- **Ctrl+C:** exits 1 in every prompt; consistent interrupt handling (for
+  example 130) is to be decided before the final release.
+- **Unusual folder names:** S3 folder names that the typed rules reject (empty
+  segments, `.` or `..`, edge whitespace, `\`, control characters) can be
+  browsed but not chosen. Whether to support them is open.
+- **Unicode forms:** NFC and NFD forms of the same file name produce different
+  keys. No normalization is applied; whether to warn is open.
+- **Silenced SDK logging:** SDK log output is silenced on both S3 clients.
+- **Bucket policies:** a bucket policy that requires an encryption or other
+  header would refuse uploads with 403. Adding any such header needs approval.
+- **Runtime binding:** the shebang uses the active Node until the Phase 8
+  global install binds the pinned runtime.
+- **Live testing:** the live-policy runner design is in `README.md`; it is
+  implemented in Phase 7.
+
+## Verification
+
+```sh
+nvm exec 26.14.0 pnpm typecheck
+nvm exec 26.14.0 pnpm lint
+nvm exec 26.14.0 pnpm format:check
+nvm exec 26.14.0 pnpm build
+nvm exec 26.14.0 pnpm test:coverage
+```
+
+Live results are recorded, sanitized, in `docs/acceptance.md`.

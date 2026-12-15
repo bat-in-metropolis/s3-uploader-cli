@@ -11,7 +11,13 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CredentialProvider } from "../../src/auth.ts";
+import {
+  authorizeWrite,
+  createStsClient,
+  fetchCallerIdentity,
+  type AuthDependencies,
+  type CredentialProvider,
+} from "../../src/auth.ts";
 import { openLocalFile, type LocalFile } from "../../src/local-file.ts";
 import { createS3Client } from "../../src/s3.ts";
 import { uploadObject } from "../../src/upload.ts";
@@ -241,5 +247,100 @@ describe("PutObject request through the pinned SDK", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("credential continuity from STS to PutObject", () => {
+  it("signs the STS check and the upload with the same snapshot while the provider rotates", async () => {
+    // Like a refreshing SSO provider: every call returns new credentials.
+    let calls = 0;
+    const rotating = (async () => {
+      calls += 1;
+      return {
+        accessKeyId: `SYNTHETIC-ROTATING-KEY-${calls}`,
+        secretAccessKey: `synthetic-secret-${calls}`,
+        sessionToken: `synthetic-token-${calls}`,
+        expiration: new Date(Date.now() + 3_600_000),
+      };
+    }) as unknown as CredentialProvider;
+
+    const stsAuthorizations: string[] = [];
+    const arn = `arn:aws:sts::${syntheticConfig.accountId}:assumed-role/AWSReservedSSO_${syntheticConfig.permissionSet}_0123456789abcdef/user@example.com`;
+    const xml = `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Arn>${arn}</Arn><UserId>AROAEXAMPLE:user@example.com</UserId><Account>${syntheticConfig.accountId}</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>00000000-0000-0000-0000-000000000000</RequestId></ResponseMetadata></GetCallerIdentityResponse>`;
+    const deps: AuthDependencies = {
+      createCredentials: () => {
+        throw new Error("no new provider expected");
+      },
+      getCallerIdentity: (config, credentials) =>
+        fetchCallerIdentity(config, credentials, (c, cr) => {
+          const client = createStsClient(c, cr);
+          client.middlewareStack.add(
+            () => async (args) => {
+              const request = args.request as {
+                headers: Record<string, string>;
+              };
+              stsAuthorizations.push(request.headers["authorization"] ?? "");
+              return {
+                response: {
+                  statusCode: 200,
+                  headers: { "content-type": "text/xml" },
+                  body: Readable.from([Buffer.from(xml)]),
+                },
+              } as never;
+            },
+            { step: "deserialize", priority: "low", name: "offlineSts" },
+          );
+          return client;
+        }),
+      isInteractive: () => false,
+      confirmLogin: async () => false,
+      runLogin: async () => ({ status: "cancelled" }),
+      notify: () => {},
+    };
+
+    const authorization = await authorizeWrite(syntheticConfig, rotating, deps);
+    expect(authorization.status).toBe("verified");
+    if (authorization.status !== "verified") return;
+
+    // Something else resolves the original provider in between (as a
+    // refresh would): the upload must not pick up those credentials.
+    await rotating();
+    await rotating();
+
+    const writer = createS3Client(syntheticConfig, authorization.credentials, {
+      maxAttempts: 1,
+    });
+    const requests: Captured[] = [];
+    writer.middlewareStack.add(
+      () => async (args) => {
+        const request = args.request as Captured & { body: unknown };
+        requests.push({
+          method: request.method,
+          hostname: request.hostname,
+          path: request.path,
+          headers: { ...request.headers },
+          body: await drain(request.body),
+        });
+        return {
+          response: { statusCode: 200, headers: {}, body: Readable.from([]) },
+        } as never;
+      },
+      { step: "deserialize", priority: "low", name: "offlinePut" },
+    );
+    const outcome = await uploadObject(writer, syntheticConfig, "k.pdf", file);
+    expect(outcome.status).toBe("uploaded");
+
+    expect(stsAuthorizations).toHaveLength(1);
+    expect(stsAuthorizations[0]).toContain(
+      "Credential=SYNTHETIC-ROTATING-KEY-1/",
+    );
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.headers["authorization"]).toContain(
+      "Credential=SYNTHETIC-ROTATING-KEY-1/",
+    );
+    expect(requests[0]?.headers["x-amz-security-token"]).toBe(
+      "synthetic-token-1",
+    );
+    expect(calls).toBe(3);
   });
 });

@@ -5,10 +5,12 @@ import manifest from "../package.json" with { type: "json" };
 import {
   AuthError,
   authenticate,
+  authorizeWrite,
   safeErrorLabel,
   type AuthenticatedSession,
   type CredentialProvider,
   type VerifiedIdentity,
+  type WriteAuthorization,
 } from "./auth.ts";
 import {
   ConfigError,
@@ -44,7 +46,7 @@ import {
   type S3Like,
 } from "./s3.ts";
 import { confirmDefaultNo, escapeForTerminal } from "./terminal.ts";
-import { uploadObject, type PutLike } from "./upload.ts";
+import { uploadObject, type PutLike, type UploadOutcome } from "./upload.ts";
 
 export interface CliDependencies {
   readonly writeOut: (text: string) => void;
@@ -53,15 +55,18 @@ export interface CliDependencies {
   readonly openFile: (path: string) => Promise<LocalFile>;
   /** Called only after arguments and the local file are valid, never for help or version. */
   readonly loadConfig: () => Promise<LoadedConfig>;
+  /** Called after configuration loads. */
+  readonly authenticate: (config: AppConfig) => Promise<AuthenticatedSession>;
   /**
-   * Called after configuration loads, and again before writing with the
-   * verified provider. Returns the same provider unless the session was renewed.
+   * Called after each upload confirmation with the verified provider. Returns
+   * credentials fixed to a snapshot that STS just verified, or a renewed
+   * session that must be confirmed again.
    */
-  readonly authenticate: (
+  readonly authorizeWrite: (
     config: AppConfig,
-    credentials?: CredentialProvider,
-  ) => Promise<AuthenticatedSession>;
-  /** Called only after authentication succeeds, with the verified provider. */
+    credentials: CredentialProvider,
+  ) => Promise<WriteAuthorization>;
+  /** Called only with verified credentials. */
   readonly createS3Client: (
     config: AppConfig,
     credentials: CredentialProvider,
@@ -86,8 +91,8 @@ const defaultDependencies: CliDependencies = {
   openFile: (path) =>
     openLocalFile(resolveLocalPath(path, process.cwd(), homedir())),
   loadConfig: () => loadConfig(),
-  authenticate: (config, credentials) =>
-    authenticate(config, undefined, credentials),
+  authenticate: (config) => authenticate(config),
+  authorizeWrite: (config, credentials) => authorizeWrite(config, credentials),
   createS3Client: (config, credentials, options) =>
     createS3Client(config, credentials, options),
   isInteractive: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
@@ -153,6 +158,15 @@ export function formatSummary(
   ].join("\n");
 }
 
+/**
+ * A dry run sends no write, so it cannot show that S3 would accept one: the
+ * role may lack PutObject permission, a bucket policy may refuse the request,
+ * or the key may be taken by then.
+ */
+const DRY_RUN_RESULT =
+  "Dry run: the read-only checks passed (local file, configuration, identity, bucket owner and Region, destination).\n" +
+  "PutObject permission was not tested, so a real upload can still be refused. Nothing was uploaded and no upload request was sent.\n";
+
 /** Extra acknowledgement for a destination that could not be shown to exist. */
 function destinationQuestion(
   config: AppConfig,
@@ -206,7 +220,7 @@ export async function runCli(
     )
     .option(
       "--dry-run",
-      "run every check and show the upload summary, but do not upload",
+      "run the read-only checks and show the upload summary, but send no upload request",
     )
     .configureOutput({ writeOut: deps.writeOut, writeErr: deps.writeErr })
     .showHelpAfterError()
@@ -247,141 +261,252 @@ export async function runCli(
     return 2;
   }
 
-  let file: LocalFile | undefined;
-  let readClient: S3Like | undefined;
-  let writeClient: (S3Like & PutLike) | undefined;
+  const resources: RunResources = {};
+  let code: number;
   try {
-    file = await deps.openFile(fileArgument);
-    const nameProblem = fileNameProblem(file.name);
-    if (nameProblem !== undefined) {
-      deps.writeErr(
-        `bb-upload: ${escapeForTerminal(file.name)} cannot be uploaded: ${nameProblem}. No file was uploaded.\n`,
-      );
-      return 1;
-    }
-    if (destPrefix !== undefined) {
-      const typedKey = buildObjectKey(destPrefix, file.name);
-      if (!typedKey.ok) {
-        deps.writeErr(`bb-upload: invalid --dest: ${typedKey.reason}.\n`);
-        return 2;
-      }
-    }
-
-    const { config } = await deps.loadConfig();
-    let session = await deps.authenticate(config);
-    deps.writeOut(formatIdentity(session.identity, config));
-
-    const reader = deps.createS3Client(config, session.credentials);
-    readClient = reader;
-    await verifyBucket(reader, config);
-    deps.writeOut(formatBucket(config));
-
-    const fileName = file.name;
-    const choice: DestinationChoice | undefined =
-      destPrefix !== undefined
-        ? {
-            prefix: destPrefix,
-            status: await checkPrefix(reader, config, destPrefix),
-          }
-        : await navigateToDestination({
-            listPage: (prefix, token) =>
-              listFolderPage(reader, config, prefix, token),
-            choose: (view) => deps.chooseFolder(config.bucket, view),
-            unusableReason: (prefix) => {
-              const result = buildObjectKey(prefix, fileName);
-              return result.ok ? undefined : result.reason;
-            },
-          });
-    if (choice === undefined) {
-      deps.writeErr("Destination selection cancelled. No file was uploaded.\n");
-      return 1;
-    }
-    const keyResult = buildObjectKey(choice.prefix, file.name);
-    if (!keyResult.ok) {
-      deps.writeErr(`bb-upload: ${keyResult.reason}. No file was uploaded.\n`);
-      return 1;
-    }
-    const key = keyResult.key;
-    deps.writeOut(formatSummary(session.identity, config, file, choice, key));
-
-    if (dryRun) {
-      deps.writeOut(
-        "Dry run: every check passed. Nothing was uploaded and no upload request was sent.\n",
-      );
-      return 0;
-    }
-
-    // Confirm, then re-verify the identity with the confirmed provider. If the
-    // session had to be renewed, the provider changed: confirm again.
-    for (;;) {
-      if (!(await confirmUpload(deps, config, choice, key))) {
-        deps.writeErr("Upload cancelled. No file was uploaded.\n");
-        return 1;
-      }
-      const recheck = await deps.authenticate(config, session.credentials);
-      if (recheck.credentials === session.credentials) break;
-      session = recheck;
-      deps.writeOut(
-        "The AWS session was renewed after you confirmed. Please review and confirm again.\n",
-      );
-      deps.writeOut(formatSummary(session.identity, config, file, choice, key));
-    }
-
-    // The write uses a client built from the provider just re-verified, with
-    // no automatic retries, after the bucket owner and Region pass again and
-    // the local file is unchanged.
-    const writer = deps.createS3Client(config, session.credentials, {
-      maxAttempts: 1,
-    });
-    writeClient = writer;
-    await verifyBucket(writer, config);
-    await file.assertUnchanged();
-
-    const outcome = await uploadObject(writer, config, key, file);
-    switch (outcome.status) {
-      case "uploaded":
-        deps.writeOut(
-          [
-            "Uploaded",
-            `  ${displayDestination(config.bucket, key)}`,
-            ...(outcome.eTag
-              ? [`  ETag:    ${escapeForTerminal(outcome.eTag)}`]
-              : []),
-            ...(outcome.versionId
-              ? [`  Version: ${escapeForTerminal(outcome.versionId)}`]
-              : []),
-            "",
-          ].join("\n"),
-        );
-        return 0;
-      case "rejected":
-        deps.writeErr(`bb-upload: ${outcome.message}\n`);
-        return 1;
-      default:
-        // "uncertain": the object may or may not exist.
-        deps.writeErr(`bb-upload: ${outcome.message}\n`);
-        return 3;
-    }
+    code = await runChecksAndUpload(
+      deps,
+      { fileArgument, destPrefix, dryRun },
+      resources,
+    );
   } catch (error) {
-    if (
-      error instanceof ConfigError ||
-      error instanceof AuthError ||
-      error instanceof S3Error ||
-      error instanceof LocalFileError
-    ) {
-      deps.writeErr(`bb-upload: ${error.message}\nNo file was uploaded.\n`);
-    } else {
-      // Unexpected errors may carry AWS payloads, so only the error name is shown.
-      deps.writeErr(
-        `bb-upload: unexpected error (${safeErrorLabel(error)}). No file was uploaded.\n`,
-      );
-    }
-    return 1;
-  } finally {
-    readClient?.destroy();
-    writeClient?.destroy();
-    await file?.close();
+    code = reportFailure(deps, error, resources.outcome);
   }
+  // Cleanup never changes the result already reported.
+  const problems = await releaseResources(resources);
+  if (problems.length > 0) {
+    deps.writeErr(
+      `bb-upload: warning: could not release ${problems.join(", ")}. This does not change the result above.\n`,
+    );
+  }
+  return code;
+}
+
+/** Resources to release after the run, and the upload outcome once known. */
+interface RunResources {
+  file?: LocalFile;
+  reader?: S3Like;
+  writer?: S3Like & PutLike;
+  outcome?: UploadOutcome;
+}
+
+interface UploadRequest {
+  readonly fileArgument: string;
+  readonly destPrefix: string | undefined;
+  readonly dryRun: boolean;
+}
+
+const EXIT_FOR_OUTCOME: Record<UploadOutcome["status"], number> = {
+  uploaded: 0,
+  rejected: 1,
+  uncertain: 3,
+};
+
+function reportFailure(
+  deps: CliDependencies,
+  error: unknown,
+  outcome: UploadOutcome | undefined,
+): number {
+  if (outcome !== undefined) {
+    // The upload result was already decided; a later failure (such as
+    // writing the report) must not turn it into "No file was uploaded".
+    deps.writeErr(
+      `bb-upload: unexpected error after the upload request (${safeErrorLabel(error)}).\n`,
+    );
+    return EXIT_FOR_OUTCOME[outcome.status];
+  }
+  if (
+    error instanceof ConfigError ||
+    error instanceof AuthError ||
+    error instanceof S3Error ||
+    error instanceof LocalFileError
+  ) {
+    deps.writeErr(`bb-upload: ${error.message}\nNo file was uploaded.\n`);
+  } else {
+    // Unexpected errors may carry AWS payloads, so only the error name is shown.
+    deps.writeErr(
+      `bb-upload: unexpected error (${safeErrorLabel(error)}). No file was uploaded.\n`,
+    );
+  }
+  return 1;
+}
+
+/** Releases every resource, collecting failures instead of throwing. */
+async function releaseResources(resources: RunResources): Promise<string[]> {
+  const problems: string[] = [];
+  if (resources.outcome?.cleanupProblem !== undefined) {
+    problems.push(`the upload stream (${resources.outcome.cleanupProblem})`);
+  }
+  const clients: [string, { destroy(): void } | undefined][] = [
+    ["the S3 read client", resources.reader],
+    ["the S3 write client", resources.writer],
+  ];
+  for (const [what, client] of clients) {
+    try {
+      client?.destroy();
+    } catch (error) {
+      problems.push(`${what} (${safeErrorLabel(error)})`);
+    }
+  }
+  try {
+    await resources.file?.close();
+  } catch (error) {
+    problems.push(`the local file (${safeErrorLabel(error)})`);
+  }
+  return problems;
+}
+
+/**
+ * Asks for confirmation, then authorizes the write. Returns the credentials
+ * to sign the upload with, or undefined if the user declined. A renewed SSO
+ * session shows the summary again and needs a new confirmation.
+ */
+async function confirmAndAuthorize(
+  deps: CliDependencies,
+  config: AppConfig,
+  file: LocalFile,
+  choice: DestinationChoice,
+  key: string,
+  verified: AuthenticatedSession,
+): Promise<CredentialProvider | undefined> {
+  let session = verified;
+  for (;;) {
+    if (!(await confirmUpload(deps, config, choice, key))) return undefined;
+    const authorization = await deps.authorizeWrite(
+      config,
+      session.credentials,
+    );
+    if (authorization.status === "verified") return authorization.credentials;
+    session = authorization.session;
+    deps.writeOut(
+      "The AWS session was renewed after you confirmed. Please review and confirm again.\n",
+    );
+    deps.writeOut(formatSummary(session.identity, config, file, choice, key));
+  }
+}
+
+async function runChecksAndUpload(
+  deps: CliDependencies,
+  request: UploadRequest,
+  resources: RunResources,
+): Promise<number> {
+  const { destPrefix } = request;
+  const file = await deps.openFile(request.fileArgument);
+  resources.file = file;
+  const nameProblem = fileNameProblem(file.name);
+  if (nameProblem !== undefined) {
+    deps.writeErr(
+      `bb-upload: ${escapeForTerminal(file.name)} cannot be uploaded: ${nameProblem}. No file was uploaded.\n`,
+    );
+    return 1;
+  }
+  if (destPrefix !== undefined) {
+    const typedKey = buildObjectKey(destPrefix, file.name);
+    if (!typedKey.ok) {
+      deps.writeErr(`bb-upload: invalid --dest: ${typedKey.reason}.\n`);
+      return 2;
+    }
+  }
+
+  const { config } = await deps.loadConfig();
+  const session = await deps.authenticate(config);
+  deps.writeOut(formatIdentity(session.identity, config));
+
+  const reader = deps.createS3Client(config, session.credentials);
+  resources.reader = reader;
+  await verifyBucket(reader, config);
+  deps.writeOut(formatBucket(config));
+
+  const choice: DestinationChoice | undefined =
+    destPrefix !== undefined
+      ? {
+          prefix: destPrefix,
+          status: await checkPrefix(reader, config, destPrefix),
+        }
+      : await navigateToDestination({
+          listPage: (prefix, token) =>
+            listFolderPage(reader, config, prefix, token),
+          choose: (view) => deps.chooseFolder(config.bucket, view),
+          unusableReason: (prefix) => {
+            const result = buildObjectKey(prefix, file.name);
+            return result.ok ? undefined : result.reason;
+          },
+        });
+  if (choice === undefined) {
+    deps.writeErr("Destination selection cancelled. No file was uploaded.\n");
+    return 1;
+  }
+  const keyResult = buildObjectKey(choice.prefix, file.name);
+  if (!keyResult.ok) {
+    deps.writeErr(`bb-upload: ${keyResult.reason}. No file was uploaded.\n`);
+    return 1;
+  }
+  const key = keyResult.key;
+  deps.writeOut(formatSummary(session.identity, config, file, choice, key));
+
+  if (request.dryRun) {
+    deps.writeOut(DRY_RUN_RESULT);
+    return 0;
+  }
+
+  const writeCredentials = await confirmAndAuthorize(
+    deps,
+    config,
+    file,
+    choice,
+    key,
+    session,
+  );
+  if (writeCredentials === undefined) {
+    deps.writeErr("Upload cancelled. No file was uploaded.\n");
+    return 1;
+  }
+
+  // The write client signs with the snapshot STS just verified, never
+  // refreshes it, and makes one attempt. The bucket owner and Region are
+  // checked again with it, and the local file must be unchanged.
+  const writer = deps.createS3Client(config, writeCredentials, {
+    maxAttempts: 1,
+  });
+  resources.writer = writer;
+  await verifyBucket(writer, config);
+  await file.assertUnchanged();
+
+  const outcome = await uploadObject(writer, config, key, file);
+  resources.outcome = outcome;
+  const address = displayDestination(config.bucket, key);
+  switch (outcome.status) {
+    case "uploaded":
+      deps.writeOut(
+        [
+          "Uploaded",
+          `  ${address}`,
+          ...(outcome.eTag
+            ? [`  ETag:    ${escapeForTerminal(outcome.eTag)}`]
+            : []),
+          ...(outcome.versionId
+            ? [`  Version: ${escapeForTerminal(outcome.versionId)}`]
+            : []),
+          "",
+        ].join("\n"),
+      );
+      break;
+    case "rejected":
+      deps.writeErr(`bb-upload: ${outcome.message}\n`);
+      break;
+    case "uncertain":
+      deps.writeErr(
+        [
+          `bb-upload: ${outcome.message}`,
+          `  Object:  ${address}`,
+          `  Size:    ${file.size} bytes`,
+          `  SHA-256: ${file.sha256} (base64)`,
+          "",
+        ].join("\n"),
+      );
+      break;
+  }
+  return EXIT_FOR_OUTCOME[outcome.status];
 }
 
 if (import.meta.main) {

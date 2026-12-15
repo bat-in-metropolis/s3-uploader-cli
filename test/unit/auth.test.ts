@@ -3,7 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   AuthError,
   authenticate,
+  authorizeWrite,
   classifyAwsError,
+  MIN_WRITE_VALIDITY_MS,
   fetchCallerIdentity,
   isPermissionSetRole,
   parseAssumedRoleArn,
@@ -695,3 +697,204 @@ function captureAuthError(fn: () => unknown): AuthError {
   }
   throw new Error("expected an AuthError");
 }
+
+describe("authorizeWrite", () => {
+  const NOW = Date.UTC(2026, 11, 16, 12, 0, 0);
+  const SESSION_EXPIRED = providerError(
+    "The SSO session associated with this profile has expired. To refresh this SSO session run aws sso login with the corresponding profile.",
+  );
+
+  /** A provider that returns a different snapshot on every call, like a refreshing provider. */
+  function rotatingProvider(expiresInMs: number | undefined = 3_600_000) {
+    let calls = 0;
+    const provider = vi.fn(async () => {
+      calls += 1;
+      return {
+        accessKeyId: `SYNTHETIC-ROTATING-KEY-${calls}`,
+        secretAccessKey: "synthetic-value",
+        sessionToken: `synthetic-token-${calls}`,
+        ...(expiresInMs === undefined
+          ? {}
+          : { expiration: new Date(NOW + expiresInMs) }),
+      };
+    });
+    return provider as unknown as CredentialProvider & typeof provider;
+  }
+
+  function writeDeps(
+    identities: (CallerIdentity | Error)[],
+    overrides: Partial<AuthDependencies> = {},
+  ) {
+    const queue = [...identities];
+    const signedWith: string[] = [];
+    const d: AuthDependencies = {
+      createCredentials: vi.fn(() => fakeProvider("SYNTHETIC-RENEWED-KEY")),
+      getCallerIdentity: vi.fn(async (_config, credentials) => {
+        // Resolve twice: a fixed snapshot must return the same key both times.
+        const first = await credentials();
+        const second = await credentials();
+        signedWith.push(first.accessKeyId, second.accessKeyId);
+        const next = queue.shift();
+        if (next === undefined) throw new Error("unexpected call");
+        if (next instanceof Error) throw next;
+        return next;
+      }),
+      isInteractive: vi.fn(() => true),
+      confirmLogin: vi.fn(async () => true),
+      runLogin: vi.fn(async (): Promise<SsoLoginResult> => ({
+        status: "succeeded",
+      })),
+      notify: vi.fn(),
+      ...overrides,
+    };
+    return { d, signedWith };
+  }
+
+  it("verifies one resolved snapshot and returns a provider fixed to it", async () => {
+    const provider = rotatingProvider();
+    const { d, signedWith } = writeDeps([IDENTITY]);
+    const result = await authorizeWrite(
+      syntheticConfig,
+      provider,
+      d,
+      () => NOW,
+    );
+    expect(provider).toHaveBeenCalledOnce();
+    expect(signedWith).toEqual([
+      "SYNTHETIC-ROTATING-KEY-1",
+      "SYNTHETIC-ROTATING-KEY-1",
+    ]);
+    expect(result.status).toBe("verified");
+    if (result.status !== "verified") return;
+    expect(result.identity).toStrictEqual({
+      accountId: syntheticConfig.accountId,
+      permissionSet: syntheticConfig.permissionSet,
+    });
+    // The returned provider keeps returning the verified snapshot, even though
+    // the original provider would now return different credentials.
+    for (let i = 0; i < 3; i += 1) {
+      await expect(result.credentials()).resolves.toMatchObject({
+        accessKeyId: "SYNTHETIC-ROTATING-KEY-1",
+        sessionToken: "synthetic-token-1",
+      });
+    }
+    expect(provider).toHaveBeenCalledOnce();
+    expect(d.confirmLogin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["expires in 4 minutes 59 seconds", MIN_WRITE_VALIDITY_MS - 1000, false],
+    ["has already expired", -1000, false],
+    ["expires in exactly 5 minutes", MIN_WRITE_VALIDITY_MS, true],
+    ["has no expiry", undefined, true],
+  ])("when the snapshot %s, allowed=%s", async (_label, expiresIn, allowed) => {
+    const { d } = writeDeps([IDENTITY]);
+    const attempt = authorizeWrite(
+      syntheticConfig,
+      rotatingProvider(expiresIn),
+      d,
+      () => NOW,
+    );
+    if (allowed) {
+      await expect(attempt).resolves.toMatchObject({ status: "verified" });
+    } else {
+      await expect(attempt).rejects.toMatchObject({
+        kind: "session",
+        message: expect.stringContaining("expire in less than 5 minutes"),
+      });
+      expect(d.getCallerIdentity).not.toHaveBeenCalled();
+      expect(d.confirmLogin).not.toHaveBeenCalled();
+    }
+  });
+
+  it("renews an expired SSO session only with consent and reports it as renewed, not verified", async () => {
+    const provider = vi.fn(async () => {
+      throw SESSION_EXPIRED;
+    }) as unknown as CredentialProvider;
+    const { d } = writeDeps([IDENTITY]);
+    const result = await authorizeWrite(
+      syntheticConfig,
+      provider,
+      d,
+      () => NOW,
+    );
+    expect(d.confirmLogin).toHaveBeenCalledOnce();
+    expect(d.runLogin).toHaveBeenCalledWith(syntheticConfig.profile);
+    expect(result.status).toBe("renewed");
+    if (result.status !== "renewed") return;
+    expect(result.session.identity.accountId).toBe(syntheticConfig.accountId);
+    expect(result.session.credentials).not.toBe(provider);
+  });
+
+  it("stops when renewal is declined", async () => {
+    const provider = vi.fn(async () => {
+      throw SESSION_EXPIRED;
+    }) as unknown as CredentialProvider;
+    const { d } = writeDeps([], { confirmLogin: vi.fn(async () => false) });
+    await expect(
+      authorizeWrite(syntheticConfig, provider, d, () => NOW),
+    ).rejects.toMatchObject({ kind: "renewal" });
+    expect(d.runLogin).not.toHaveBeenCalled();
+    expect(d.getCallerIdentity).not.toHaveBeenCalled();
+  });
+
+  it("does not prompt without a terminal", async () => {
+    const provider = vi.fn(async () => {
+      throw SESSION_EXPIRED;
+    }) as unknown as CredentialProvider;
+    const { d } = writeDeps([], { isInteractive: vi.fn(() => false) });
+    await expect(
+      authorizeWrite(syntheticConfig, provider, d, () => NOW),
+    ).rejects.toMatchObject({ kind: "session" });
+    expect(d.confirmLogin).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "a network error",
+      Object.assign(new Error("x"), { code: "ECONNRESET" }),
+      "network",
+    ],
+    [
+      "an access denial",
+      providerError("ForbiddenException: No access"),
+      "access-denied",
+    ],
+    ["an unknown provider error", providerError("Something else"), "unknown"],
+  ])(
+    "stops on %s while resolving credentials, without offering sign-in",
+    async (_label, error, kind) => {
+      const provider = vi.fn(async () => {
+        throw error;
+      }) as unknown as CredentialProvider;
+      const { d } = writeDeps([]);
+      await expect(
+        authorizeWrite(syntheticConfig, provider, d, () => NOW),
+      ).rejects.toMatchObject({ kind });
+      expect(d.confirmLogin).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops without renewing when STS rejects the snapshot", async () => {
+    const { d } = writeDeps([
+      Object.assign(new Error("x"), { name: "ExpiredToken" }),
+    ]);
+    await expect(
+      authorizeWrite(syntheticConfig, rotatingProvider(), d, () => NOW),
+    ).rejects.toMatchObject({ kind: "unknown" });
+    expect(d.confirmLogin).not.toHaveBeenCalled();
+    expect(d.createCredentials).not.toHaveBeenCalled();
+  });
+
+  it("stops when the snapshot belongs to another identity", async () => {
+    const { d } = writeDeps([
+      {
+        account: "333333333333",
+        arn: ARN.replace(syntheticConfig.accountId, "333333333333"),
+      },
+    ]);
+    await expect(
+      authorizeWrite(syntheticConfig, rotatingProvider(), d, () => NOW),
+    ).rejects.toMatchObject({ kind: "identity" });
+  });
+});

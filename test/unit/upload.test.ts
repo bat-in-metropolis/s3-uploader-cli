@@ -118,6 +118,53 @@ describe("uploadObject", () => {
   });
 });
 
+describe("stream cleanup after the request", () => {
+  function throwingSource() {
+    const { file } = source();
+    return {
+      ...file,
+      createReadStream: () => {
+        const stream = Readable.from([CONTENT]);
+        stream.destroy = () => {
+          throw Object.assign(new Error("x"), { name: "StreamError" });
+        };
+        return stream;
+      },
+    };
+  }
+
+  it.each([
+    ["uploaded", () => ({ $metadata: { httpStatusCode: 200 }, ETag: '"e"' })],
+    ["rejected", () => sdkError("PreconditionFailed", 412)],
+    ["uncertain", () => sdkError("InternalError", 500)],
+  ])(
+    "keeps a %s outcome and reports the cleanup problem separately",
+    async (status, answer) => {
+      const fake = client(() => answer());
+      const outcome = await uploadObject(
+        fake.client,
+        syntheticConfig,
+        "k",
+        throwingSource(),
+      );
+      expect(outcome.status).toBe(status);
+      expect(outcome.cleanupProblem).toBe("StreamError");
+      expect(fake.send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("sets no cleanup problem when the stream is released normally", async () => {
+    const fake = client(() => ({ $metadata: { httpStatusCode: 200 } }));
+    const outcome = await uploadObject(
+      fake.client,
+      syntheticConfig,
+      "k",
+      source().file,
+    );
+    expect(outcome).toEqual({ status: "uploaded" });
+  });
+});
+
 describe("classifyUploadError", () => {
   it.each([
     [
@@ -197,9 +244,10 @@ describe("classifyUploadError", () => {
   ])("%s is uncertain", (_label, error) => {
     const outcome = classifyUploadError(error, syntheticConfig);
     expect(outcome.status).toBe("uncertain");
-    expect(outcome.status === "uncertain" && outcome.message).toContain(
-      "S3 may or may not have stored the object",
-    );
+    const message = outcome.status === "uncertain" ? outcome.message : "";
+    expect(message).toContain("S3 may or may not have stored the object");
+    expect(message).toContain("Do not retry yet");
+    expect(message).not.toMatch(/safe to (re-?run|retry)|again is safe/i);
   });
 
   it("never includes raw AWS messages", () => {

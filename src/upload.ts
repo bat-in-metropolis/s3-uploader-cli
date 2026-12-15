@@ -53,7 +53,7 @@ export type RejectionReason =
   | "not-sent"
   | "other";
 
-export type UploadOutcome =
+export type UploadOutcome = (
   | {
       readonly status: "uploaded";
       readonly eTag?: string;
@@ -69,13 +69,17 @@ export type UploadOutcome =
       /** No definite answer: the object may or may not have been stored. */
       readonly status: "uncertain";
       readonly message: string;
-    };
+    }
+) & {
+  /** Set when releasing the body stream failed afterwards. It never changes the outcome. */
+  readonly cleanupProblem?: string;
+};
 
 /**
  * Sends one PutObject and reports a definite or uncertain outcome. Never
  * throws and never retries: the client passed in must be created with
- * maxAttempts 1. The body stream is destroyed afterwards; the file handle
- * itself is left for the caller to close.
+ * maxAttempts 1. The body stream is destroyed afterwards (a failure there is
+ * reported in cleanupProblem); the file handle is left for the caller to close.
  */
 export async function uploadObject(
   client: PutLike,
@@ -84,25 +88,32 @@ export async function uploadObject(
   file: UploadSource,
 ): Promise<UploadOutcome> {
   let body: Readable | undefined;
+  let outcome: UploadOutcome;
   try {
     body = file.createReadStream();
     const output = await client.send(
       new PutObjectCommand(putObjectInput(config, key, file, body)),
     );
-    return {
+    outcome = {
       status: "uploaded",
       ...(output.ETag ? { eTag: output.ETag } : {}),
       ...(output.VersionId ? { versionId: output.VersionId } : {}),
     };
   } catch (error) {
-    return classifyUploadError(error, config, body === undefined);
-  } finally {
-    body?.destroy();
+    outcome = classifyUploadError(error, config, body === undefined);
   }
+  // Releasing the stream happens after the outcome is decided and can only
+  // add a note to it.
+  try {
+    body?.destroy();
+  } catch (error) {
+    return { ...outcome, cleanupProblem: safeErrorLabel(error) };
+  }
+  return outcome;
 }
 
 const UNCERTAIN_ADVICE =
-  "S3 may or may not have stored the object. Check the key before uploading again. Running bb-upload again is safe: it never overwrites, so if the object was stored the new attempt is refused.";
+  "S3 may or may not have stored the object. Do not retry yet: first check whether this exact object key exists and, if it does, whether it holds this file (compare its size and SHA-256 checksum). Decide whether to upload again only after that check.";
 
 export function classifyUploadError(
   error: unknown,

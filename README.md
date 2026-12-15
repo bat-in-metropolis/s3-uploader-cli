@@ -21,7 +21,7 @@ nvm exec 26.14.0 pnpm start --version
 bb-upload ~/Downloads/report.pdf                   # choose the folder with arrow keys and Enter
 bb-upload report.pdf --dest legal/pdf/             # use a typed destination instead
 bb-upload report.pdf --dest /                      # the bucket root
-bb-upload report.pdf --dest legal/pdf/ --dry-run   # every check, no upload request
+bb-upload report.pdf --dest legal/pdf/ --dry-run   # read-only checks, no upload request
 ```
 
 | Exit status | Meaning                                                                                                                                                               |
@@ -84,7 +84,7 @@ When the SSO session is missing or expired, and only then, bb-upload asks (defau
 
 ## Bucket and destination
 
-S3 requests use the credential provider instance that passed STS verification (`authenticate` returns it), so they are signed with the same cached role credentials. The S3 client sets the Region and profile explicitly, ignores `AWS_ENDPOINT_URL*`, and does not follow Region redirects.
+Read-only S3 requests use the credential provider instance that passed STS verification (`authenticate` returns it): the same SSO profile and role, whose credentials the SDK may refresh. The upload is signed with one fixed credential snapshot that STS verified after confirmation (see below). The S3 client sets the Region and profile explicitly, ignores `AWS_ENDPOINT_URL*`, and does not follow Region redirects.
 
 Before any listing, HeadBucket checks the bucket with `ExpectedBucketOwner`. S3 reports the bucket's Region in the `x-amz-bucket-region` response header, on success and on most errors, so bb-upload compares it with `region` without needing GetBucketLocation. A different Region, a missing Region header, a 403 (the owner does not match or the role may not access the bucket), or a 404 stops the run. The configured Region is never changed automatically.
 
@@ -106,17 +106,17 @@ The file argument may be absolute, relative to the current folder, or start with
 
 The object key is the destination prefix followed by the file name, unchanged. The file name may not be empty, `.` or `..`, contain `/`, `\`, control or formatting characters, or start or end with whitespace. The whole key must be at most 1,024 UTF-8 bytes. Both modes use the same check (`buildObjectKey`): a typed `--dest` that would produce an invalid key exits with 2, and a navigated folder that cannot produce a valid key is shown but cannot be chosen. Existing S3 prefixes are never rewritten.
 
-The summary shows the account and permission set, bucket, owner and Region, local path, size, content type, destination and its status, the exact object key, and the full `s3://` object address. A new/empty or unverified destination asks an extra question first; both questions default to No, and Ctrl+C or an unavailable terminal counts as No. `--dry-run` runs every read-only check, prints the summary, and exits 0 without asking or sending PutObject.
+The summary shows the account and permission set, bucket, owner and Region, local path, size, content type, destination and its status, the exact object key, and the full `s3://` object address. A new/empty or unverified destination asks an extra question first; both questions default to No, and Ctrl+C or an unavailable terminal counts as No. `--dry-run` runs the read-only checks (local file, configuration, identity, bucket owner and Region, destination), prints the summary, and exits 0 without asking or sending PutObject. It does not test PutObject permission and cannot guarantee that a real upload will succeed: the role may lack `s3:PutObject`, a bucket policy may refuse the request, or the key may be taken in the meantime. bb-upload never writes anything to test permissions.
 
-After confirmation, bb-upload verifies the identity again with the same credential provider. If the SSO session had to be renewed, the provider changes, so the summary is shown again and confirmation is asked again. It then creates the write client from the re-verified provider with `maxAttempts` set to 1, repeats the bucket owner and Region check, and checks that the file is unchanged: same path, same device and inode, not replaced by a link, and the same size, modification time and change time. The upload is one PutObject, streamed from the same open file handle, with `IfNoneMatch: "*"`, `ExpectedBucketOwner`, `ContentLength`, `ContentType` and `ChecksumSHA256`, and nothing else. S3 refuses the write with 412 if the key exists, so overwrite protection never relies on an earlier existence check. The SDK sends no automatic retry: the client allows one attempt, and the SDK also refuses to retry a streamed body.
+After confirmation, `authorizeWrite` (`src/auth.ts`) resolves the verified provider once, refuses credentials that expire within 5 minutes, and verifies that exact snapshot with STS. The write client is built with a provider fixed to that snapshot, so the upload is signed with exactly the credentials STS just accepted, and the SDK cannot refresh them in between. If the SSO session expired after the first check, sign-in is offered (default No); after a renewal the summary is shown again and the upload must be confirmed again, so a renewal never proceeds on the earlier confirmation. The write client allows one attempt (`maxAttempts` 1). bb-upload then repeats the bucket owner and Region check, and checks that the file is unchanged: same path, same device and inode, not replaced by a link, and the same size, modification time and change time. The upload is one PutObject, streamed from the same open file handle, with `IfNoneMatch: "*"`, `ExpectedBucketOwner`, `ContentLength`, `ContentType` and `ChecksumSHA256`, and nothing else. S3 evaluates `If-None-Match: *` atomically when it stores the object and refuses the write with 412 if the key has a current object, so overwrite protection never relies on an earlier existence check. In a versioned bucket the condition applies only to the current version: if the key's current version is a delete marker, the write succeeds and becomes the new current version, and the older versions are kept untouched ([AWS: conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)). S3 can also refuse the write with 409 when a conflicting operation on the same key is in progress at the same time. The SDK sends no automatic retry: the client allows one attempt, and the SDK also refuses to retry a streamed body.
 
 Outcomes are reported as one of:
 
 - **Uploaded** (2xx): the object address, ETag and version ID, exit 0.
 - **Rejected** (exit 1): 412 (an object already exists), 409 (a concurrent conditional write), 400 BadDigest, InvalidDigest or IncompleteBody (the bytes received did not match the checked file), 403, any other 4xx, a Region mismatch, or a credential failure before sending.
-- **Uncertain** (exit 3): a 5xx, a successful status whose response could not be read, or no response at all after the request may have been sent. The object may or may not exist. Running bb-upload again is safe because it cannot overwrite: if the object was stored, the new attempt is refused with 412.
+- **Uncertain** (exit 3): a 5xx, a successful status whose response could not be read, or no response at all after the request may have been sent. The object may or may not exist. bb-upload prints the object address, the file size and its SHA-256, and tells you not to retry yet: first check whether that exact key exists and, if it does, whether it holds this file. Decide whether to upload again only after that check. A repeat upload cannot replace a stored object (it would be refused with 412), but it is not a substitute for checking.
 
-The upload stream, both S3 clients and the file handle are closed on every path, including cancellation and errors.
+The upload stream, both S3 clients and the file handle are released on every path, including cancellation and errors. Releasing happens after the result is decided: a failure while closing the file, destroying the stream or destroying a client is reported as a separate warning and never changes the reported result or the exit status.
 
 ### Limits of local file protection
 
@@ -129,8 +129,11 @@ The upload stream, both S3 clients and the file handle are closed on every path,
 
 - Ctrl+C exits with status 1 (treated as cancel) in the SSO, folder and upload prompts. Consistent interrupt handling (for example status 130) is tracked for completion before the final release.
 - S3 folder names that typed `--dest` rules reject (empty segments, `.` or `..`, leading or trailing whitespace, `\`, control or formatting characters) can be browsed but not chosen as an upload destination. Whether to support such folders is tracked as an open decision.
-- Credentials are re-verified with STS just before the write, but the SDK may still refresh them between that check and PutObject. The provider is the same SSO profile and role, so the refreshed credentials belong to the verified identity.
-- The live-test runner and `live-policy.json` enforcement are not implemented yet. Until then, any development upload is run by the operator after explicit, per-write approval.
+- The upload is signed with the STS-verified snapshot, but S3 checks those credentials when the request arrives. If they are revoked, or expire during a very long transfer despite the 5-minute margin, S3 refuses the write. Read-only requests before the confirmation use the refreshing provider; the identity they act as is the verified profile and role.
+- The live-test runner and `live-policy.json` enforcement are not implemented yet (Phase 7). No automated live-upload runner exists. Until then, a development upload is run only by the operator, only into the approved `dev-sandbox/s3-uploader/` prefix, and only after explicit approval for that write.
+
+Design decisions, approved and unresolved, are recorded in [docs/architecture.md](docs/architecture.md).
+
 - Listing does not request `EncodingType=url`, so an object key containing characters that XML 1.0 cannot represent may make a listing fail. The run then stops with an error; nothing is guessed.
 - The Identity Center role suffix format (16 lowercase hexadecimal characters) is inferred from AWS's published examples and was confirmed once against a real role on 2026-12-15 without revealing it. AWS documents the suffix only as unique; if the format changes, verification fails closed.
 

@@ -8,6 +8,7 @@ import {
   type AuthenticatedSession,
   type CredentialProvider,
   type VerifiedIdentity,
+  type WriteAuthorization,
 } from "../../src/auth.ts";
 import { runCli, type CliDependencies } from "../../src/cli.ts";
 import { ConfigError } from "../../src/config.ts";
@@ -39,6 +40,16 @@ const VERIFIED_PROVIDER = (async () => ({
 const SESSION: AuthenticatedSession = {
   identity: IDENTITY,
   credentials: VERIFIED_PROVIDER,
+};
+/** The fixed snapshot that authorizeWrite verified; the write must use exactly this. */
+const PINNED_PROVIDER = (async () => ({
+  accessKeyId: "SYNTHETIC-PINNED-KEY",
+  secretAccessKey: "synthetic-value",
+})) as unknown as CredentialProvider;
+const AUTHORIZED: WriteAuthorization = {
+  status: "verified",
+  identity: IDENTITY,
+  credentials: PINNED_PROVIDER,
 };
 
 const KEYS = [
@@ -96,6 +107,9 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
   const authenticate = vi.fn<CliDependencies["authenticate"]>(
     async () => SESSION,
   );
+  const authorizeWrite = vi.fn<CliDependencies["authorizeWrite"]>(
+    async () => AUTHORIZED,
+  );
   const s3 = fakeS3(options.s3 ?? bucketWith(KEYS));
   const createS3Client = vi.fn<CliDependencies["createS3Client"]>(
     () => s3.client,
@@ -124,6 +138,7 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     openFile,
     loadConfig,
     authenticate,
+    authorizeWrite,
     createS3Client,
     isInteractive: () => options.interactive ?? true,
     chooseFolder,
@@ -136,6 +151,7 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     stderr,
     loadConfig,
     authenticate,
+    authorizeWrite,
     createS3Client,
     chooseFolder,
     views,
@@ -699,10 +715,13 @@ describe("upload confirmation and write", () => {
       "assertUnchanged",
       "PutObject",
     ]);
-    expect(result.authenticate).toHaveBeenCalledTimes(2);
-    expect(result.authenticate.mock.calls[1]?.[1]).toBe(VERIFIED_PROVIDER);
+    expect(result.authenticate).toHaveBeenCalledOnce();
+    expect(result.authorizeWrite).toHaveBeenCalledOnce();
+    expect(result.authorizeWrite.mock.calls[0]?.[1]).toBe(VERIFIED_PROVIDER);
     expect(result.createS3Client).toHaveBeenCalledTimes(2);
-    expect(result.createS3Client.mock.calls[1]?.[1]).toBe(VERIFIED_PROVIDER);
+    expect(result.createS3Client.mock.calls[0]?.[1]).toBe(VERIFIED_PROVIDER);
+    // The write is signed only with the snapshot that STS just verified.
+    expect(result.createS3Client.mock.calls[1]?.[1]).toBe(PINNED_PROVIDER);
     expect(result.createS3Client.mock.calls[1]?.[2]).toEqual({
       maxAttempts: 1,
     });
@@ -871,7 +890,8 @@ describe("dry run", () => {
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("Upload summary");
     expect(result.stdout).toContain(
-      "Dry run: every check passed. Nothing was uploaded and no upload request was sent.",
+      "Dry run: the read-only checks passed (local file, configuration, identity, bucket owner and Region, destination).\n" +
+        "PutObject permission was not tested, so a real upload can still be refused. Nothing was uploaded and no upload request was sent.\n",
     );
     expect(result.sent.map((c) => c.name)).toEqual([
       "HeadBucket",
@@ -981,19 +1001,16 @@ describe("checks before any AWS work", () => {
 
 describe("re-verification before the write", () => {
   it("stops without writing when the identity re-check fails", async () => {
-    let calls = 0;
     const result = await invoke(["report.pdf", "--dest", "legal/"], {
       answers: [true],
       overrides: {
-        authenticate: async () => {
-          calls += 1;
-          if (calls === 2)
-            throw new AuthError(
+        authorizeWrite: () =>
+          Promise.reject(
+            new AuthError(
               "identity",
               "The signed-in role does not belong to the configured permission set. bb-upload stopped.",
-            );
-          return SESSION;
-        },
+            ),
+          ),
       },
     });
     expect(result.code).toBe(1);
@@ -1004,18 +1021,36 @@ describe("re-verification before the write", () => {
     expect(result.fileCalls.close).toBe(1);
   });
 
-  it("asks again after the session is renewed, then writes with the renewed provider", async () => {
-    let calls = 0;
+  it("stops without writing when the credentials are about to expire", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: {
+        authorizeWrite: () =>
+          Promise.reject(
+            new AuthError(
+              "session",
+              "The AWS credentials for profile example-sso expire in less than 5 minutes, which is too soon to start an upload. Run bb-upload again.",
+            ),
+          ),
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("expire in less than 5 minutes");
+    expect(result.confirm).toHaveBeenCalledOnce();
+    expect(result.puts()).toEqual([]);
+  });
+
+  it("asks again after the session is renewed, then writes with the newly verified snapshot", async () => {
+    const authorizeWrite = vi
+      .fn<CliDependencies["authorizeWrite"]>()
+      .mockResolvedValueOnce({
+        status: "renewed",
+        session: { identity: IDENTITY, credentials: RENEWED_PROVIDER },
+      })
+      .mockResolvedValueOnce(AUTHORIZED);
     const result = await invoke(["report.pdf", "--dest", "legal/"], {
       answers: [true, true],
-      overrides: {
-        authenticate: async () => {
-          calls += 1;
-          return calls === 1
-            ? SESSION
-            : { identity: IDENTITY, credentials: RENEWED_PROVIDER };
-        },
-      },
+      overrides: { authorizeWrite },
     });
     expect(result.code).toBe(0);
     expect(result.confirm).toHaveBeenCalledTimes(2);
@@ -1023,28 +1058,31 @@ describe("re-verification before the write", () => {
       "The AWS session was renewed after you confirmed",
     );
     expect(result.stdout.split("Upload summary")).toHaveLength(3);
-    expect(result.createS3Client.mock.calls[1]?.[1]).toBe(RENEWED_PROVIDER);
+    // The second authorization starts from the renewed provider.
+    expect(authorizeWrite.mock.calls[0]?.[1]).toBe(VERIFIED_PROVIDER);
+    expect(authorizeWrite.mock.calls[1]?.[1]).toBe(RENEWED_PROVIDER);
+    expect(result.createS3Client.mock.calls[1]?.[1]).toBe(PINNED_PROVIDER);
     expect(result.createS3Client.mock.calls[1]?.[2]).toEqual({
       maxAttempts: 1,
     });
     expect(result.puts()).toHaveLength(1);
   });
 
-  it("does not write when the second confirmation after renewal is declined", async () => {
-    let calls = 0;
+  it("does not write when the confirmation after renewal is declined", async () => {
+    const authorizeWrite = vi
+      .fn<CliDependencies["authorizeWrite"]>()
+      .mockResolvedValue({
+        status: "renewed",
+        session: { identity: IDENTITY, credentials: RENEWED_PROVIDER },
+      });
     const result = await invoke(["report.pdf", "--dest", "legal/"], {
       answers: [true, false],
-      overrides: {
-        authenticate: async () => {
-          calls += 1;
-          return calls === 1
-            ? SESSION
-            : { identity: IDENTITY, credentials: RENEWED_PROVIDER };
-        },
-      },
+      overrides: { authorizeWrite },
     });
     expect(result.code).toBe(1);
     expect(result.stderr).toBe("Upload cancelled. No file was uploaded.\n");
+    expect(authorizeWrite).toHaveBeenCalledOnce();
+    expect(result.createS3Client).toHaveBeenCalledOnce();
     expect(result.puts()).toEqual([]);
   });
 
@@ -1214,10 +1252,8 @@ describe("no PutObject unless every prerequisite passes", () => {
       {
         answers: [true],
         overrides: {
-          authenticate: vi
-            .fn<CliDependencies["authenticate"]>()
-            .mockResolvedValueOnce(SESSION)
-            .mockRejectedValueOnce(new AuthError("network", "offline")),
+          authorizeWrite: () =>
+            Promise.reject(new AuthError("network", "offline")),
         },
       },
     ],
@@ -1246,5 +1282,133 @@ describe("no PutObject unless every prerequisite passes", () => {
     expect(result.fileCalls.streams).toBe(0);
     expect(result.fileCalls.close).toBe(1);
     expect(result.stdout).not.toContain("Uploaded");
+  });
+});
+
+describe("cleanup never changes the reported result", () => {
+  it("keeps a successful upload when closing the file fails", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      file: { close: () => Promise.reject(new Error("EIO")) },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Uploaded\n");
+    expect(result.stderr).toBe(
+      "bb-upload: warning: could not release the local file (Error). This does not change the result above.\n",
+    );
+    expect(result.stderr).not.toContain("No file was uploaded");
+  });
+
+  it("keeps a successful upload when destroying the S3 clients fails", async () => {
+    const s3 = fakeS3(bucketWith(KEYS));
+    const failing = {
+      send: s3.client.send,
+      destroy: () => {
+        throw Object.assign(new Error("x"), { name: "DestroyError" });
+      },
+    } as unknown as typeof s3.client;
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: { createS3Client: () => failing },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Uploaded\n");
+    expect(result.stderr).toBe(
+      "bb-upload: warning: could not release the S3 read client (DestroyError), the S3 write client (DestroyError). This does not change the result above.\n",
+    );
+    expect(result.fileCalls.close).toBe(1);
+  });
+
+  it("reports a stream cleanup problem after the upload without changing it", async () => {
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      // Answers PutObject without reading the body, so only uploadObject
+      // calls destroy on the stream.
+      s3: (command) =>
+        command.name === "PutObject"
+          ? { $metadata: { httpStatusCode: 200 }, ETag: '"synthetic-etag"' }
+          : base(command),
+      file: {
+        createReadStream: () => {
+          const stream = Readable.from([CONTENT]);
+          stream.destroy = () => {
+            throw Object.assign(new Error("x"), { name: "StreamError" });
+          };
+          return stream;
+        },
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Uploaded\n");
+    expect(result.stderr).toBe(
+      "bb-upload: warning: could not release the upload stream (StreamError). This does not change the result above.\n",
+    );
+  });
+
+  it("keeps the exit status of a rejected upload when cleanup fails", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/pdf/"], {
+      answers: [true],
+      s3: bucketWith([...KEYS, "legal/pdf/report.pdf"]),
+      file: { close: () => Promise.reject(new Error("EIO")) },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("An object already exists at this key.");
+    expect(result.stderr).toContain("could not release the local file");
+  });
+
+  it("keeps a cancelled run cancelled when cleanup fails", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [false],
+      file: { close: () => Promise.reject(new Error("EIO")) },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      "Upload cancelled. No file was uploaded.\n" +
+        "bb-upload: warning: could not release the local file (Error). This does not change the result above.\n",
+    );
+  });
+
+  it("keeps the upload result when reporting it fails", async () => {
+    let stderr = "";
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: {
+        writeOut: (text) => {
+          if (text.startsWith("Uploaded")) throw new Error("EPIPE");
+        },
+        writeErr: (text) => {
+          stderr += text;
+        },
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(stderr).toBe(
+      "bb-upload: unexpected error after the upload request (Error).\n",
+    );
+    expect(result.fileCalls.close).toBe(1);
+  });
+});
+
+describe("uncertain upload outcome", () => {
+  it("tells the operator to verify the exact object before any retry", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: bucketScript({ put: () => sdkError("InternalError", 500) }),
+    });
+    expect(result.code).toBe(3);
+    expect(result.stderr).toContain("Do not retry yet");
+    expect(result.stderr).toContain(
+      "check whether this exact object key exists and, if it does, whether it holds this file",
+    );
+    expect(result.stderr).toContain(
+      `  Object:  s3://${syntheticConfig.bucket}/legal/report.pdf\n`,
+    );
+    expect(result.stderr).toContain(`  Size:    ${CONTENT.length} bytes\n`);
+    expect(result.stderr).toContain(
+      `  SHA-256: ${createHash("sha256").update(CONTENT).digest("base64")} (base64)\n`,
+    );
+    expect(result.stderr).not.toMatch(/safe to (re-?run|retry)|again is safe/i);
+    expect(result.puts()).toHaveLength(1);
   });
 });

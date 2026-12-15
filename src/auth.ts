@@ -233,9 +233,10 @@ export function createSsoCredentialProvider(profile: string) {
 }
 
 /**
- * A memoizing SSO credential provider. The instance that passed identity
- * verification is reused by every later AWS client, so S3 requests are signed
- * with the same cached role credentials that STS verified.
+ * The configured SSO profile's credential provider. Read-only clients reuse
+ * the instance that passed identity verification (same profile and role; the
+ * SDK may refresh its credentials). The upload is signed with one fixed,
+ * separately verified snapshot instead: see authorizeWrite.
  */
 export type CredentialProvider = ReturnType<typeof createSsoCredentialProvider>;
 
@@ -474,8 +475,24 @@ async function renewSession(
 
 export interface AuthenticatedSession {
   readonly identity: VerifiedIdentity;
-  /** The provider instance whose credentials passed verification. Reuse it for every AWS client. */
+  /** The provider instance whose credentials passed verification. Reuse it for every read-only AWS client. */
   readonly credentials: CredentialProvider;
+}
+
+/** Creates a provider for the profile and verifies the identity it signs in as. */
+async function verifyNewProvider(
+  config: AppConfig,
+  deps: AuthDependencies,
+  afterRenewal: boolean,
+): Promise<AuthenticatedSession> {
+  const credentials = deps.createCredentials(config.profile);
+  let identity: CallerIdentity;
+  try {
+    identity = await deps.getCallerIdentity(config, credentials);
+  } catch (error) {
+    throw toAuthError(error, config, afterRenewal);
+  }
+  return { identity: verifyIdentity(identity, config), credentials };
 }
 
 /**
@@ -483,18 +500,12 @@ export interface AuthenticatedSession {
  * expired session once with the user's consent, and verifies the account and
  * permission set. Any other failure stops without retrying. Returns the
  * verified identity together with the provider that produced it.
- *
- * Pass `existing` to re-verify a provider that was verified earlier (before a
- * write). The same provider object is returned unless the session had to be
- * renewed, in which case a new provider is returned: callers can compare by
- * identity to detect renewal.
  */
 export async function authenticate(
   config: AppConfig,
   deps: AuthDependencies = defaultAuthDependencies,
-  existing?: CredentialProvider,
 ): Promise<AuthenticatedSession> {
-  let credentials = existing ?? deps.createCredentials(config.profile);
+  const credentials = deps.createCredentials(config.profile);
   let identity: CallerIdentity;
   try {
     identity = await deps.getCallerIdentity(config, credentials);
@@ -504,12 +515,95 @@ export async function authenticate(
     }
     await renewSession(config, deps);
     // A provider caches failures briefly, so the renewed session gets a new one.
-    credentials = deps.createCredentials(config.profile);
-    try {
-      identity = await deps.getCallerIdentity(config, credentials);
-    } catch (retryError) {
-      throw toAuthError(retryError, config, true);
-    }
+    return verifyNewProvider(config, deps, true);
   }
   return { identity: verifyIdentity(identity, config), credentials };
+}
+
+// ---------------------------------------------------------------------------
+// Write authorization
+
+/** Credentials used for an upload must remain valid at least this long after verification. */
+export const MIN_WRITE_VALIDITY_MS = 5 * 60 * 1000;
+
+/** One resolved set of credentials (key ID, secret, session token, expiry). */
+export type CredentialSnapshot = Awaited<ReturnType<CredentialProvider>>;
+
+/**
+ * A provider that always returns the same, already resolved credentials and
+ * never refreshes. A client built with it signs every request with exactly
+ * those credentials.
+ */
+export function fixedCredentials(
+  snapshot: CredentialSnapshot,
+): CredentialProvider {
+  return async () => snapshot;
+}
+
+export type WriteAuthorization =
+  | {
+      /** These exact credentials passed STS verification: sign the write with them. */
+      readonly status: "verified";
+      readonly identity: VerifiedIdentity;
+      readonly credentials: CredentialProvider;
+    }
+  | {
+      /** The SSO session was renewed with the user's consent: confirm the upload again. */
+      readonly status: "renewed";
+      readonly session: AuthenticatedSession;
+    };
+
+/**
+ * Called after the user confirms an upload. Resolves the verified provider
+ * once, verifies that snapshot with STS, and returns a provider fixed to it,
+ * so the write is signed with exactly the credentials STS just accepted and
+ * the SDK cannot refresh them in between.
+ *
+ * - Credentials that expire within MIN_WRITE_VALIDITY_MS are refused: run
+ *   bb-upload again.
+ * - A missing or expired SSO session is renewed only with consent, and the
+ *   result is "renewed": the caller must ask for confirmation again before
+ *   any write. A renewed session never proceeds with the earlier confirmation.
+ * - Every other failure stops.
+ */
+export async function authorizeWrite(
+  config: AppConfig,
+  provider: CredentialProvider,
+  deps: AuthDependencies = defaultAuthDependencies,
+  now: () => number = Date.now,
+): Promise<WriteAuthorization> {
+  let snapshot: CredentialSnapshot;
+  try {
+    snapshot = await provider();
+  } catch (error) {
+    if (error instanceof AuthError || classifyAwsError(error) !== "session") {
+      throw toAuthError(error, config, false);
+    }
+    await renewSession(config, deps);
+    return {
+      status: "renewed",
+      session: await verifyNewProvider(config, deps, true),
+    };
+  }
+  if (
+    snapshot.expiration !== undefined &&
+    snapshot.expiration.getTime() - now() < MIN_WRITE_VALIDITY_MS
+  ) {
+    throw new AuthError(
+      "session",
+      `The AWS credentials for profile ${config.profile} expire in less than 5 minutes, which is too soon to start an upload. Run bb-upload again.`,
+    );
+  }
+  const pinned = fixedCredentials(snapshot);
+  let identity: CallerIdentity;
+  try {
+    identity = await deps.getCallerIdentity(config, pinned);
+  } catch (error) {
+    throw toAuthError(error, config, false);
+  }
+  return {
+    status: "verified",
+    identity: verifyIdentity(identity, config),
+    credentials: pinned,
+  };
 }
