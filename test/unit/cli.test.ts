@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import manifest from "../../package.json" with { type: "json" };
 import {
@@ -10,10 +12,12 @@ import {
 import { runCli, type CliDependencies } from "../../src/cli.ts";
 import { ConfigError } from "../../src/config.ts";
 import type { LevelView, NavigationAction } from "../../src/destination.ts";
+import { LocalFileError, type LocalFile } from "../../src/local-file.ts";
 import { syntheticConfig } from "../fixtures.ts";
 import {
   bucketWith,
   fakeS3,
+  readBody,
   sdkError,
   type FakeS3Handler,
 } from "../s3-fake.ts";
@@ -40,12 +44,41 @@ const KEYS = [
   "readme.txt",
 ];
 
+const CONTENT = Buffer.from("synthetic document content\n");
+
+/** An in-memory LocalFile; records stream creation, change checks and closes. */
+function fakeFile(overrides: Partial<LocalFile> = {}) {
+  const calls = { close: 0, streams: 0, assertUnchanged: 0 };
+  const file: LocalFile = {
+    path: "/home/example/Documents/report.pdf",
+    name: "report.pdf",
+    size: CONTENT.length,
+    contentType: "application/pdf",
+    sha256: createHash("sha256").update(CONTENT).digest("base64"),
+    createReadStream: () => {
+      calls.streams += 1;
+      return Readable.from([CONTENT]);
+    },
+    assertUnchanged: async () => {
+      calls.assertUnchanged += 1;
+    },
+    close: async () => {
+      calls.close += 1;
+    },
+    ...overrides,
+  };
+  return { file, calls };
+}
+
 interface InvokeOptions {
   readonly overrides?: Partial<CliDependencies>;
   readonly s3?: FakeS3Handler;
   readonly interactive?: boolean;
   /** Scripted answers for the folder prompt, in order. */
   readonly actions?: NavigationAction[];
+  /** Scripted answers for yes/no questions, in order; unanswered questions get No. */
+  readonly answers?: boolean[];
+  readonly file?: Partial<LocalFile>;
 }
 
 async function invoke(args: string[], options: InvokeOptions = {}) {
@@ -62,6 +95,14 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
   const createS3Client = vi.fn<CliDependencies["createS3Client"]>(
     () => s3.client,
   );
+  const { file, calls: fileCalls } = fakeFile(options.file);
+  const openFile = vi.fn<CliDependencies["openFile"]>(async () => file);
+  const answers = [...(options.answers ?? [])];
+  const questions: string[] = [];
+  const confirm = vi.fn<CliDependencies["confirm"]>(async (question) => {
+    questions.push(question);
+    return answers.shift() ?? false;
+  });
   const views: LevelView[] = [];
   const queue = [...(options.actions ?? [])];
   const chooseFolder = vi.fn(async (_bucket: string, view: LevelView) => {
@@ -75,11 +116,13 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     writeErr: (text) => {
       stderr += text;
     },
+    openFile,
     loadConfig,
     authenticate,
     createS3Client,
     isInteractive: () => options.interactive ?? true,
     chooseFolder,
+    confirm,
     ...options.overrides,
   });
   return {
@@ -93,6 +136,11 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     views,
     sent: s3.sent,
     destroy: s3.destroy,
+    openFile,
+    fileCalls,
+    confirm,
+    questions,
+    puts: () => s3.sent.filter((c) => c.name === "PutObject"),
   };
 }
 
@@ -152,9 +200,7 @@ describe("CLI workflow", () => {
       `Profile:        ${syntheticConfig.profile}`,
     );
     expect(result.stdout).not.toMatch(/Session|Role|arn:/i);
-    expect(result.stderr).toBe(
-      "Upload support is not available yet. No file was uploaded.\n",
-    );
+    expect(result.stderr).toBe("Upload cancelled. No file was uploaded.\n");
   });
 
   it("prints help that documents --dest", async () => {
@@ -187,7 +233,9 @@ describe("CLI workflow", () => {
       },
     });
     expect(result.code).toBe(1);
-    expect(result.stderr).toBe("bb-upload: Configuration file not found: /x\n");
+    expect(result.stderr).toBe(
+      "bb-upload: Configuration file not found: /x\nNo file was uploaded.\n",
+    );
     expect(result.authenticate).not.toHaveBeenCalled();
     expect(result.stdout).toBe("");
   });
@@ -206,7 +254,7 @@ describe("CLI workflow", () => {
     });
     expect(result.code).toBe(1);
     expect(result.stderr).toBe(
-      "bb-upload: The signed-in AWS account does not match.\n",
+      "bb-upload: The signed-in AWS account does not match.\nNo file was uploaded.\n",
     );
     expect(result.stdout).toBe("");
     // No S3 client is created and no S3 request is sent when authentication fails.
@@ -226,7 +274,9 @@ describe("CLI workflow", () => {
       },
     });
     expect(result.code).toBe(1);
-    expect(result.stderr).toBe("bb-upload: unexpected error (WeirdError).\n");
+    expect(result.stderr).toBe(
+      "bb-upload: unexpected error (WeirdError). No file was uploaded.\n",
+    );
   });
 
   it("resolves with exit status 1 when a dependency rejects with a non-Error", async () => {
@@ -236,7 +286,9 @@ describe("CLI workflow", () => {
       },
     });
     expect(result.code).toBe(1);
-    expect(result.stderr).toBe("bb-upload: unexpected error (Error).\n");
+    expect(result.stderr).toBe(
+      "bb-upload: unexpected error (Error). No file was uploaded.\n",
+    );
   });
 });
 
@@ -268,7 +320,7 @@ describe("CLI S3 verification and --dest", () => {
     expect(result.stdout).toContain(
       `s3://${syntheticConfig.bucket}/legal/pdf/`,
     );
-    expect(result.stdout).toContain("Status: existing folder");
+    expect(result.stdout).toMatch(/Status: +existing folder/);
   });
 
   it.each([
@@ -277,7 +329,7 @@ describe("CLI S3 verification and --dest", () => {
   ])("reports --dest %s as %s", async (dest, status) => {
     const result = await invoke(["file.txt", "--dest", dest]);
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain(`Status: ${status}`);
+    expect(result.stdout).toMatch(new RegExp(`Status: +${status}`));
   });
 
   it("reports an unlistable --dest as unverified, not missing", async () => {
@@ -289,7 +341,7 @@ describe("CLI S3 verification and --dest", () => {
     });
     expect(result.code).toBe(1);
     expect(result.stdout).toContain(
-      "unverified: listing this prefix is not permitted",
+      "unverified (listing this prefix is not permitted)",
     );
     expect(result.stdout).not.toContain("new or empty");
   });
@@ -380,10 +432,8 @@ describe("CLI interactive navigation", () => {
     expect(result.stdout).toContain(
       `s3://${syntheticConfig.bucket}/marketing/`,
     );
-    expect(result.stdout).toContain("Status: existing folder");
-    expect(result.stderr).toBe(
-      "Upload support is not available yet. No file was uploaded.\n",
-    );
+    expect(result.stdout).toMatch(/Status: +existing folder/);
+    expect(result.stderr).toBe("Upload cancelled. No file was uploaded.\n");
     for (const command of result.sent) {
       expect(["HeadBucket", "ListObjectsV2"]).toContain(command.name);
       expect(command.input["ExpectedBucketOwner"]).toBe(
@@ -425,7 +475,7 @@ describe("CLI interactive navigation", () => {
     );
   });
 
-  it("escapes unsafe characters in the printed destination but keeps the raw prefix", async () => {
+  it("browses a folder with unsafe characters using the raw prefix, but will not upload into it", async () => {
     const unsafe = "legal/\u001b[2Jhidden/";
     const result = await invoke(["file.txt"], {
       s3: bucketWith([`${unsafe}doc.pdf`]),
@@ -434,12 +484,20 @@ describe("CLI interactive navigation", () => {
         { type: "open", prefix: unsafe },
         { type: "select" },
       ],
+      answers: [true, true],
     });
     expect(result.views[2]?.prefix).toBe(unsafe);
+    expect(result.views[2]?.unusableReason).toContain(
+      "control or formatting characters",
+    );
+    expect(result.sent.at(-1)?.input["Prefix"]).toBe(unsafe);
+    // Selecting it is ignored; the next scripted answer is cancel.
+    expect(result.views).toHaveLength(4);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Destination selection cancelled");
+    expect(result.confirm).not.toHaveBeenCalled();
+    expect(result.puts()).toEqual([]);
     expect(result.stdout).not.toContain("\u001b");
-    expect(result.stdout).toContain("legal/\\u{1b}[2Jhidden/");
-    const last = result.sent.at(-1);
-    expect(last?.input["Prefix"]).toBe(unsafe);
   });
 });
 
@@ -514,7 +572,9 @@ describe("bucket owner and Region checks cannot be bypassed", () => {
         expect(result.stdout).not.toContain("Verified bucket");
         expect(result.stdout).not.toContain("Destination");
         expect(result.stderr).toContain(message);
-        expect(result.stderr).not.toContain("Upload support");
+        expect(result.stderr).not.toContain("Upload cancelled");
+        expect(result.confirm).not.toHaveBeenCalled();
+        expect(result.puts()).toEqual([]);
         expect(result.destroy).toHaveBeenCalledOnce();
       },
     );
@@ -559,5 +619,613 @@ describe("bucket owner and Region checks cannot be bypassed", () => {
         );
       }
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 5: confirmation and upload
+
+/** bucketWith(KEYS), but the n-th HeadBucket (1-based) and PutObject can be replaced. */
+function bucketScript(
+  options: {
+    keys?: string[];
+    headBucket?: Record<number, () => unknown>;
+    put?: () => unknown;
+    log?: string[];
+  } = {},
+): FakeS3Handler {
+  const base = bucketWith(options.keys ?? KEYS);
+  let heads = 0;
+  return async (command) => {
+    options.log?.push(command.name);
+    if (command.name === "HeadBucket") {
+      heads += 1;
+      const override = options.headBucket?.[heads];
+      if (override) return override();
+    }
+    if (command.name === "PutObject" && options.put) {
+      await readBody(command.input);
+      return options.put();
+    }
+    return base(command);
+  };
+}
+
+const RENEWED_PROVIDER = (async () => ({
+  accessKeyId: "SYNTHETIC-RENEWED-KEY",
+  secretAccessKey: "synthetic-value",
+})) as unknown as CredentialProvider;
+
+describe("upload confirmation and write", () => {
+  it("uploads after one confirmation to an existing folder, with the exact conditional request", async () => {
+    const log: string[] = [];
+    const result = await invoke(["report.pdf", "--dest", "legal/pdf"], {
+      answers: [true],
+      s3: bucketScript({ log }),
+      file: {
+        assertUnchanged: async () => {
+          log.push("assertUnchanged");
+        },
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.questions).toEqual([
+      `Upload to s3://${syntheticConfig.bucket}/legal/pdf/report.pdf? Existing objects are never overwritten.`,
+    ]);
+    // Read checks, confirmation, then identity and bucket again, the file check, and one write.
+    expect(log).toEqual([
+      "HeadBucket",
+      "ListObjectsV2",
+      "HeadBucket",
+      "assertUnchanged",
+      "PutObject",
+    ]);
+    expect(result.authenticate).toHaveBeenCalledTimes(2);
+    expect(result.authenticate.mock.calls[1]?.[1]).toBe(VERIFIED_PROVIDER);
+    expect(result.createS3Client).toHaveBeenCalledTimes(2);
+    expect(result.createS3Client.mock.calls[1]?.[1]).toBe(VERIFIED_PROVIDER);
+    expect(result.createS3Client.mock.calls[1]?.[2]).toEqual({
+      maxAttempts: 1,
+    });
+
+    const [put] = result.puts();
+    expect(Object.keys(put?.input ?? {}).sort()).toEqual([
+      "Body",
+      "Bucket",
+      "ChecksumSHA256",
+      "ContentLength",
+      "ContentType",
+      "ExpectedBucketOwner",
+      "IfNoneMatch",
+      "Key",
+    ]);
+    expect(put?.input).toMatchObject({
+      Bucket: syntheticConfig.bucket,
+      Key: "legal/pdf/report.pdf",
+      ExpectedBucketOwner: syntheticConfig.expectedBucketOwner,
+      IfNoneMatch: "*",
+      ContentLength: CONTENT.length,
+      ContentType: "application/pdf",
+      ChecksumSHA256: createHash("sha256").update(CONTENT).digest("base64"),
+    });
+    expect(result.stdout).toContain(
+      `Uploaded\n  s3://${syntheticConfig.bucket}/legal/pdf/report.pdf\n  ETag:    "synthetic-etag"`,
+    );
+    // assertUnchanged is replaced above to log its position, so only close and streams are counted here.
+    expect(result.fileCalls.close).toBe(1);
+    expect(result.fileCalls.streams).toBe(1);
+    expect(result.destroy).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the complete summary before asking", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/pdf/"]);
+    const summary = result.stdout.slice(
+      result.stdout.indexOf("Upload summary"),
+    );
+    for (const line of [
+      `Account:        ${syntheticConfig.accountId} (Example account)`,
+      `Permission set: ${syntheticConfig.permissionSet}`,
+      `Bucket:         s3://${syntheticConfig.bucket} (owner ${syntheticConfig.expectedBucketOwner})`,
+      `Region:         ${syntheticConfig.region}`,
+      "Local file:     /home/example/Documents/report.pdf",
+      `Size:           ${CONTENT.length} bytes (${CONTENT.length} B)`,
+      "Content type:   application/pdf",
+      `Destination:    s3://${syntheticConfig.bucket}/legal/pdf/`,
+      "Status:         existing folder",
+      "Object key:     legal/pdf/report.pdf",
+      `Object:         s3://${syntheticConfig.bucket}/legal/pdf/report.pdf`,
+    ]) {
+      expect(summary).toContain(line);
+    }
+    expect(result.confirm).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [
+      "a new or empty folder",
+      ["--dest", "new-folder/"],
+      bucketScript(),
+      "Uploading will create this folder",
+    ],
+    [
+      "an unverified folder",
+      ["--dest", "private/"],
+      bucketScript({}),
+      "could not list",
+    ],
+  ])(
+    "asks an extra question for %s and uploads only after both answers",
+    async (_label, extra, s3, phrase) => {
+      const handler: FakeS3Handler =
+        extra[1] === "private/"
+          ? async (command) =>
+              command.name === "ListObjectsV2"
+                ? sdkError("AccessDenied", 403)
+                : s3(command)
+          : s3;
+      const result = await invoke(["report.pdf", ...extra], {
+        answers: [true, true],
+        s3: handler,
+      });
+      expect(result.code).toBe(0);
+      expect(result.questions).toHaveLength(2);
+      expect(result.questions[0]).toContain(phrase);
+      expect(result.questions[1]).toContain(
+        "Existing objects are never overwritten",
+      );
+      expect(result.puts()).toHaveLength(1);
+      expect(result.puts()[0]?.input["Key"]).toBe(`${extra[1]}report.pdf`);
+    },
+  );
+
+  it.each([
+    [
+      "the extra question for a new folder",
+      ["--dest", "new-folder/"],
+      [false],
+      1,
+    ],
+    [
+      "the upload question for a new folder",
+      ["--dest", "new-folder/"],
+      [true, false],
+      2,
+    ],
+    [
+      "the upload question for an existing folder",
+      ["--dest", "legal/"],
+      [false],
+      1,
+    ],
+    [
+      "an unanswered question (Ctrl+C counts as No)",
+      ["--dest", "legal/"],
+      [],
+      1,
+    ],
+  ])("cancels when %s is declined", async (_label, extra, answers, asked) => {
+    const result = await invoke(["report.pdf", ...extra], { answers });
+    expect(result.code).toBe(1);
+    expect(result.confirm).toHaveBeenCalledTimes(asked);
+    expect(result.stderr).toBe("Upload cancelled. No file was uploaded.\n");
+    expect(result.puts()).toEqual([]);
+    expect(result.authenticate).toHaveBeenCalledOnce();
+    expect(result.fileCalls.close).toBe(1);
+  });
+
+  it("uploads to a folder chosen interactively", async () => {
+    const result = await invoke(["report.pdf"], {
+      actions: [{ type: "open", prefix: "legal/" }, { type: "select" }],
+      answers: [true],
+    });
+    expect(result.code).toBe(0);
+    expect(result.puts()[0]?.input["Key"]).toBe("legal/report.pdf");
+  });
+
+  it("disables folders whose object key would be too long", async () => {
+    const deep = `legal/${"é".repeat(505)}/`; // 6 + 1010 + 1 = 1017 bytes
+    const result = await invoke(["report.pdf"], {
+      s3: bucketWith([`${deep}x.pdf`]),
+      actions: [
+        { type: "open", prefix: "legal/" },
+        { type: "open", prefix: deep },
+        { type: "select" },
+      ],
+    });
+    expect(result.views[2]?.unusableReason).toContain(
+      "more than the S3 limit of 1024",
+    );
+    expect(result.views[1]?.unusableReason).toBeUndefined();
+    expect(result.puts()).toEqual([]);
+    expect(result.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe("dry run", () => {
+  it("runs every check, prints the summary and never asks or writes", async () => {
+    const result = await invoke([
+      "report.pdf",
+      "--dest",
+      "legal/",
+      "--dry-run",
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Upload summary");
+    expect(result.stdout).toContain(
+      "Dry run: every check passed. Nothing was uploaded and no upload request was sent.",
+    );
+    expect(result.sent.map((c) => c.name)).toEqual([
+      "HeadBucket",
+      "ListObjectsV2",
+    ]);
+    expect(result.confirm).not.toHaveBeenCalled();
+    expect(result.authenticate).toHaveBeenCalledOnce();
+    expect(result.createS3Client).toHaveBeenCalledOnce();
+    expect(result.fileCalls).toEqual({
+      close: 1,
+      streams: 0,
+      assertUnchanged: 0,
+    });
+  });
+
+  it("works without a terminal when --dest is given", async () => {
+    const result = await invoke(
+      ["report.pdf", "--dest", "new-folder/", "--dry-run"],
+      {
+        interactive: false,
+      },
+    );
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/Status: +new or empty folder/);
+    expect(result.puts()).toEqual([]);
+  });
+
+  it("supports interactive navigation", async () => {
+    const result = await invoke(["report.pdf", "--dry-run"], {
+      actions: [{ type: "open", prefix: "marketing/" }, { type: "select" }],
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Object key:     marketing/report.pdf");
+    expect(result.puts()).toEqual([]);
+  });
+
+  it("still fails on a bucket problem", async () => {
+    const result = await invoke(["report.pdf", "--dest", "/", "--dry-run"], {
+      s3: () => sdkError("Unknown", 403),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stdout).not.toContain("Dry run");
+  });
+});
+
+describe("checks before any AWS work", () => {
+  it("refuses to run without a terminal unless it is a dry run", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      interactive: false,
+    });
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(
+      "no terminal is available to confirm the upload",
+    );
+    expect(result.openFile).not.toHaveBeenCalled();
+    expect(result.loadConfig).not.toHaveBeenCalled();
+  });
+
+  it("reports a local file problem before configuration or AWS", async () => {
+    const result = await invoke(["missing.pdf", "--dest", "legal/"], {
+      overrides: {
+        openFile: () =>
+          Promise.reject(
+            new LocalFileError("File not found: /home/example/missing.pdf"),
+          ),
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      "bb-upload: File not found: /home/example/missing.pdf\nNo file was uploaded.\n",
+    );
+    expect(result.loadConfig).not.toHaveBeenCalled();
+    expect(result.authenticate).not.toHaveBeenCalled();
+    expect(result.createS3Client).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [" report.pdf", "starts or ends with whitespace"],
+    ["re\u0007port.pdf", "control or formatting characters"],
+  ])("rejects the file name %j before configuration", async (name, reason) => {
+    const result = await invoke(["x", "--dest", "legal/"], { file: { name } });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(reason);
+    expect(result.stderr).not.toContain("\u0007");
+    expect(result.loadConfig).not.toHaveBeenCalled();
+    expect(result.fileCalls.close).toBe(1);
+  });
+
+  it("rejects a --dest whose object key would exceed 1,024 bytes, before configuration", async () => {
+    const prefix = `${"a".repeat(1014)}/`; // 1015 + "report.pdf" (10) = 1025
+    const result = await invoke(["report.pdf", "--dest", prefix]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(
+      "would be 1025 bytes of UTF-8, more than the S3 limit of 1024",
+    );
+    expect(result.loadConfig).not.toHaveBeenCalled();
+    expect(result.fileCalls.close).toBe(1);
+  });
+
+  it("accepts an object key of exactly 1,024 bytes", async () => {
+    const prefix = `${"a".repeat(1013)}/`;
+    const result = await invoke(["report.pdf", "--dest", prefix, "--dry-run"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(`Object key:     ${prefix}report.pdf`);
+  });
+});
+
+describe("re-verification before the write", () => {
+  it("stops without writing when the identity re-check fails", async () => {
+    let calls = 0;
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: {
+        authenticate: async () => {
+          calls += 1;
+          if (calls === 2)
+            throw new AuthError(
+              "identity",
+              "The signed-in role does not belong to the configured permission set. bb-upload stopped.",
+            );
+          return SESSION;
+        },
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("permission set");
+    expect(result.stderr).toContain("No file was uploaded.");
+    expect(result.puts()).toEqual([]);
+    expect(result.createS3Client).toHaveBeenCalledOnce();
+    expect(result.fileCalls.close).toBe(1);
+  });
+
+  it("asks again after the session is renewed, then writes with the renewed provider", async () => {
+    let calls = 0;
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true, true],
+      overrides: {
+        authenticate: async () => {
+          calls += 1;
+          return calls === 1
+            ? SESSION
+            : { identity: IDENTITY, credentials: RENEWED_PROVIDER };
+        },
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.confirm).toHaveBeenCalledTimes(2);
+    expect(result.stdout).toContain(
+      "The AWS session was renewed after you confirmed",
+    );
+    expect(result.stdout.split("Upload summary")).toHaveLength(3);
+    expect(result.createS3Client.mock.calls[1]?.[1]).toBe(RENEWED_PROVIDER);
+    expect(result.createS3Client.mock.calls[1]?.[2]).toEqual({
+      maxAttempts: 1,
+    });
+    expect(result.puts()).toHaveLength(1);
+  });
+
+  it("does not write when the second confirmation after renewal is declined", async () => {
+    let calls = 0;
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true, false],
+      overrides: {
+        authenticate: async () => {
+          calls += 1;
+          return calls === 1
+            ? SESSION
+            : { identity: IDENTITY, credentials: RENEWED_PROVIDER };
+        },
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe("Upload cancelled. No file was uploaded.\n");
+    expect(result.puts()).toEqual([]);
+  });
+
+  it.each([
+    [
+      "the bucket owner no longer matches",
+      () => sdkError("Unknown", 403),
+      "expectedBucketOwner does not own it",
+    ],
+    [
+      "the bucket Region no longer matches",
+      () => ({ $metadata: {}, BucketRegion: "eu-west-1" }),
+      "is in Region eu-west-1",
+    ],
+    [
+      "the bucket Region is not reported",
+      () => ({ $metadata: {} }),
+      "did not report the bucket Region",
+    ],
+  ])("stops without writing when %s", async (_label, second, message) => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: bucketScript({ headBucket: { 2: second } }),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(result.puts()).toEqual([]);
+    expect(result.fileCalls.assertUnchanged).toBe(0);
+    expect(result.destroy).toHaveBeenCalledTimes(2);
+    expect(result.fileCalls.close).toBe(1);
+  });
+
+  it("stops without writing when the file changed after confirmation", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      file: {
+        assertUnchanged: () =>
+          Promise.reject(
+            new LocalFileError(
+              "/home/example/Documents/report.pdf was modified after it was checked.",
+            ),
+          ),
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("was modified after it was checked");
+    expect(result.stderr).toContain("No file was uploaded.");
+    expect(result.puts()).toEqual([]);
+    expect(result.fileCalls.streams).toBe(0);
+  });
+});
+
+describe("upload outcomes", () => {
+  it.each([
+    [
+      "an existing object (412)",
+      { put: () => sdkError("PreconditionFailed", 412) },
+      1,
+      "An object already exists at this key. Nothing was overwritten or uploaded.",
+    ],
+    [
+      "a concurrent conditional write (409)",
+      { put: () => sdkError("ConditionalRequestConflict", 409) },
+      1,
+      "Another write to this key was in progress",
+    ],
+    [
+      "access denied (403)",
+      { put: () => sdkError("AccessDenied", 403) },
+      1,
+      "S3 denied the upload",
+    ],
+    [
+      "a server error (500)",
+      { put: () => sdkError("InternalError", 500) },
+      3,
+      "The upload outcome is unknown",
+    ],
+    [
+      "a connection reset",
+      {
+        put: () =>
+          Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+      },
+      3,
+      "no response from Amazon S3",
+    ],
+  ])("reports %s", async (_label, script, code, message) => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: bucketScript(script),
+    });
+    expect(result.code).toBe(code);
+    expect(result.stderr).toContain(message);
+    expect(result.stdout).not.toContain("Uploaded");
+    expect(result.puts()).toHaveLength(1);
+    expect(result.fileCalls.close).toBe(1);
+    expect(result.destroy).toHaveBeenCalledTimes(2);
+  });
+
+  it("is rejected by S3 when the key already exists, without any existence check", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/pdf/"], {
+      answers: [true],
+      s3: bucketWith([...KEYS, "legal/pdf/report.pdf"]),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("already exists");
+    expect(result.sent.map((c) => c.name)).toEqual([
+      "HeadBucket",
+      "ListObjectsV2",
+      "HeadBucket",
+      "PutObject",
+    ]);
+  });
+});
+
+describe("no PutObject unless every prerequisite passes", () => {
+  const cases: [string, string[], InvokeOptions][] = [
+    [
+      "configuration fails",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        overrides: { loadConfig: () => Promise.reject(new ConfigError("bad")) },
+      },
+    ],
+    [
+      "authentication fails",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        overrides: {
+          authenticate: () =>
+            Promise.reject(new AuthError("session", "expired")),
+        },
+      },
+    ],
+    [
+      "the first bucket check fails",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        s3: bucketScript({ headBucket: { 1: () => sdkError("Unknown", 403) } }),
+      },
+    ],
+    [
+      "the destination check fails",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        s3: async (c) =>
+          c.name === "ListObjectsV2"
+            ? Object.assign(new Error("x"), { code: "ECONNRESET" })
+            : bucketWith(KEYS)(c),
+      },
+    ],
+    [
+      "navigation is cancelled",
+      [],
+      { answers: [true], actions: [{ type: "cancel" }] },
+    ],
+    ["the user declines", ["--dest", "legal/"], { answers: [false] }],
+    ["it is a dry run", ["--dest", "legal/", "--dry-run"], { answers: [true] }],
+    [
+      "the identity re-check fails",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        overrides: {
+          authenticate: vi
+            .fn<CliDependencies["authenticate"]>()
+            .mockResolvedValueOnce(SESSION)
+            .mockRejectedValueOnce(new AuthError("network", "offline")),
+        },
+      },
+    ],
+    [
+      "the second bucket check fails",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        s3: bucketScript({ headBucket: { 2: () => sdkError("Unknown", 403) } }),
+      },
+    ],
+    [
+      "the file changed",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        file: {
+          assertUnchanged: () => Promise.reject(new LocalFileError("changed")),
+        },
+      },
+    ],
+  ];
+  it.each(cases)("%s", async (_label, extra, options) => {
+    const result = await invoke(["report.pdf", ...extra], options);
+    expect(result.puts()).toEqual([]);
+    expect(result.fileCalls.streams).toBe(0);
+    expect(result.fileCalls.close).toBe(1);
+    expect(result.stdout).not.toContain("Uploaded");
   });
 });

@@ -12,7 +12,8 @@ import {
 } from "./auth.ts";
 import { bucketRequestParams, isRegionCode, type AppConfig } from "./config.ts";
 
-// Phase 4 is read-only: this module sends only HeadBucket and ListObjectsV2.
+// Read-only operations: this module sends only HeadBucket and ListObjectsV2.
+// The single write operation (PutObject) lives in upload.ts.
 
 export type S3ErrorKind =
   | "bucket-access" // 403: not owned by expectedBucketOwner, or listing not permitted
@@ -46,9 +47,28 @@ export interface S3Like {
  * overrides are ignored, and region redirects are not followed: a bucket in
  * another Region is reported instead of silently switching.
  */
+/**
+ * The SDK writes some diagnostics to console.warn when no logger is set (for
+ * example after any failed streaming upload). bb-upload reports every outcome
+ * itself, so SDK log output is discarded rather than mixed into the terminal.
+ */
+const SILENT_LOGGER = {
+  trace: () => {},
+  debug: () => {},
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+};
+
+export interface S3ClientOptions {
+  /** 1 for the upload client: an upload whose outcome is uncertain is never retried. */
+  readonly maxAttempts?: number;
+}
+
 export function createS3Client(
   config: Pick<AppConfig, "profile" | "region">,
   credentials: CredentialProvider,
+  options: S3ClientOptions = {},
 ): S3Client {
   return new S3Client({
     region: config.region,
@@ -56,10 +76,14 @@ export function createS3Client(
     credentials,
     ignoreConfiguredEndpointUrls: true,
     followRegionRedirects: false,
+    logger: SILENT_LOGGER,
+    ...(options.maxAttempts === undefined
+      ? {}
+      : { maxAttempts: options.maxAttempts }),
   });
 }
 
-function httpStatus(error: unknown): number | undefined {
+export function httpStatus(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const status = (error as { $metadata?: { httpStatusCode?: unknown } })
     .$metadata?.httpStatusCode;
@@ -67,7 +91,7 @@ function httpStatus(error: unknown): number | undefined {
 }
 
 /** S3 reports the bucket's Region in this header on success and on most errors. */
-function bucketRegionHeader(error: unknown): string | undefined {
+export function bucketRegionHeader(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
   const headers = (
     error as { $response?: { headers?: Record<string, unknown> } }
@@ -76,7 +100,7 @@ function bucketRegionHeader(error: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function regionMismatch(actual: string, config: AppConfig): S3Error {
+export function regionMismatch(actual: string, config: AppConfig): S3Error {
   // The value comes from a response header, so it is printed only if it looks like a Region code.
   const where = isRegionCode(actual)
     ? `in Region ${actual}`

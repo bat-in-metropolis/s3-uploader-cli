@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { PassThrough } from "node:stream";
 import {
+  confirmDefaultNo,
   escapeForTerminal,
   hasUnsafeTerminalCharacters,
 } from "../../src/terminal.ts";
@@ -43,5 +45,25 @@ describe("terminal escaping", () => {
     const shown = escapeForTerminal("x\u001b[2J\u001b]0;title\u0007y");
     expect(shown).toBe("x\\u{1b}[2J\\u{1b}]0;title\\u{7}y");
     expect(hasUnsafeTerminalCharacters(shown)).toBe(false);
+  });
+});
+
+describe("confirmDefaultNo (real confirm prompt)", () => {
+  function answer(keys: string): Promise<boolean> {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    output.resume();
+    const result = confirmDefaultNo("Upload?", { input, output });
+    setTimeout(() => input.write(keys), 20);
+    return result;
+  }
+
+  it.each([
+    ["Enter", "\r", false],
+    ["y", "y\r", true],
+    ["n", "n\r", false],
+    ["Ctrl+C", "\u0003", false],
+  ])("%s answers %s", async (_label, keys, expected) => {
+    await expect(answer(keys)).resolves.toBe(expected);
   });
 });

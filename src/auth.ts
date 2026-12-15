@@ -5,8 +5,8 @@ import {
   type GetCallerIdentityCommandOutput,
 } from "@aws-sdk/client-sts";
 import { fromSSO } from "@aws-sdk/credential-providers";
-import { confirm } from "@inquirer/prompts";
 import type { AppConfig } from "./config.ts";
+import { confirmDefaultNo } from "./terminal.ts";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -354,16 +354,11 @@ export function runSsoLogin(
 }
 
 /** Asks before running the AWS CLI. Defaults to No; Ctrl-C counts as No. */
-export async function confirmSsoLogin(
+export function confirmSsoLogin(
   message: string,
-  context?: Parameters<typeof confirm>[1],
+  context?: Parameters<typeof confirmDefaultNo>[1],
 ): Promise<boolean> {
-  try {
-    return await confirm({ message, default: false }, context);
-  } catch (error) {
-    if (safeErrorLabel(error) === "ExitPromptError") return false;
-    throw error;
-  }
+  return confirmDefaultNo(message, context);
 }
 
 // ---------------------------------------------------------------------------
@@ -488,12 +483,18 @@ export interface AuthenticatedSession {
  * expired session once with the user's consent, and verifies the account and
  * permission set. Any other failure stops without retrying. Returns the
  * verified identity together with the provider that produced it.
+ *
+ * Pass `existing` to re-verify a provider that was verified earlier (before a
+ * write). The same provider object is returned unless the session had to be
+ * renewed, in which case a new provider is returned: callers can compare by
+ * identity to detect renewal.
  */
 export async function authenticate(
   config: AppConfig,
   deps: AuthDependencies = defaultAuthDependencies,
+  existing?: CredentialProvider,
 ): Promise<AuthenticatedSession> {
-  let credentials = deps.createCredentials(config.profile);
+  let credentials = existing ?? deps.createCredentials(config.profile);
   let identity: CallerIdentity;
   try {
     identity = await deps.getCallerIdentity(config, credentials);

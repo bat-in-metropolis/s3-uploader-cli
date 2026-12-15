@@ -82,6 +82,62 @@ export function validatePrefix(prefix: string): PrefixValidation {
   return { ok: true, prefix };
 }
 
+/** S3 object keys are at most 1,024 bytes of UTF-8. */
+export const MAX_KEY_BYTES = 1024;
+
+/** Problems with a local file name used as the last key segment, or undefined if it is usable. */
+export function fileNameProblem(name: string): string | undefined {
+  if (name === "" || name === "." || name === "..") {
+    return "the file name is empty or a relative path segment";
+  }
+  if (name.includes("/") || name.includes("\\")) {
+    return 'the file name contains "/" or "\\"';
+  }
+  if (hasUnsafeTerminalCharacters(name)) {
+    return "the file name contains control or formatting characters";
+  }
+  if (name.trim() !== name) {
+    return "the file name starts or ends with whitespace";
+  }
+  return undefined;
+}
+
+export type ObjectKeyValidation =
+  | { readonly ok: true; readonly key: string }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * The final object key: the destination prefix, unchanged, followed by the
+ * file name, unchanged. The same rules apply whether the prefix was typed
+ * (--dest) or chosen by navigation; a prefix that breaks them is refused,
+ * never rewritten.
+ */
+export function buildObjectKey(
+  prefix: string,
+  fileName: string,
+): ObjectKeyValidation {
+  if (prefix !== "") {
+    const folder = validatePrefix(prefix);
+    if (!folder.ok) {
+      return {
+        ok: false,
+        reason: `this folder cannot be used as an upload destination: ${folder.reason}`,
+      };
+    }
+  }
+  const nameProblem = fileNameProblem(fileName);
+  if (nameProblem !== undefined) return { ok: false, reason: nameProblem };
+  const key = prefix + fileName;
+  const bytes = Buffer.byteLength(key, "utf8");
+  if (bytes > MAX_KEY_BYTES) {
+    return {
+      ok: false,
+      reason: `the object key would be ${bytes} bytes of UTF-8, more than the S3 limit of ${MAX_KEY_BYTES}`,
+    };
+  }
+  return { ok: true, key };
+}
+
 export function parentPrefix(prefix: string): string {
   if (prefix === "") return "";
   const withoutSlash = prefix.slice(0, -1);
@@ -108,9 +164,9 @@ export function describePrefixStatus(status: PrefixStatus): string {
     case "exists":
       return "existing folder";
     case "empty":
-      return "new or empty folder: nothing is visible under this prefix. A future upload will ask for confirmation.";
+      return "new or empty folder (nothing is visible under this prefix)";
     case "access-denied":
-      return "unverified: listing this prefix is not permitted. A future upload will ask for confirmation.";
+      return "unverified (listing this prefix is not permitted)";
   }
 }
 
@@ -127,6 +183,8 @@ export interface LevelView {
   readonly hasMarker: boolean;
   readonly hasMore: boolean;
   readonly denied: boolean;
+  /** Why this folder cannot be chosen as the upload destination, if it cannot. */
+  readonly unusableReason?: string;
 }
 
 export type NavigationAction =
@@ -139,6 +197,8 @@ export type NavigationAction =
 export interface NavigationDependencies {
   readonly listPage: (prefix: string, token?: string) => Promise<FolderListing>;
   readonly choose: (view: LevelView) => Promise<NavigationAction>;
+  /** Returns why a folder cannot be the destination (it can still be browsed). */
+  readonly unusableReason?: (prefix: string) => string | undefined;
 }
 
 export interface DestinationChoice {
@@ -206,7 +266,8 @@ function statusOf(level: Level): PrefixStatus {
     : "empty";
 }
 
-function viewOf(level: Level): LevelView {
+function viewOf(level: Level, deps: NavigationDependencies): LevelView {
+  const unusableReason = deps.unusableReason?.(level.prefix);
   return {
     prefix: level.prefix,
     folders: [...level.folders],
@@ -214,12 +275,15 @@ function viewOf(level: Level): LevelView {
     hasMarker: level.hasMarker,
     hasMore: level.nextToken !== undefined,
     denied: level.denied,
+    ...(unusableReason === undefined ? {} : { unusableReason }),
   };
 }
 
 /**
  * Interactive folder navigation, one level at a time. Returns the chosen
- * prefix (raw, as S3 reported it) or undefined when the user cancels.
+ * prefix (raw, as S3 reported it) or undefined when the user cancels. A
+ * folder for which `unusableReason` returns a reason can be browsed but not
+ * chosen.
  */
 export async function navigateToDestination(
   deps: NavigationDependencies,
@@ -227,12 +291,16 @@ export async function navigateToDestination(
   let level = newLevel("");
   await loadMore(level, deps);
   for (;;) {
-    const action = await deps.choose(viewOf(level));
+    const view = viewOf(level, deps);
+    const action = await deps.choose(view);
     switch (action.type) {
       case "cancel":
         return undefined;
       case "select":
-        return { prefix: level.prefix, status: statusOf(level) };
+        if (view.unusableReason === undefined) {
+          return { prefix: level.prefix, status: statusOf(level) };
+        }
+        break;
       case "back":
         if (level.prefix !== "") {
           level = newLevel(parentPrefix(level.prefix));
@@ -272,7 +340,11 @@ function summary(view: LevelView): string {
   return parts.join(", ");
 }
 
-type Choice = { name: string; value: NavigationAction };
+type Choice = {
+  name: string;
+  value: NavigationAction;
+  disabled?: string;
+};
 
 export function buildChoices(
   bucket: string,
@@ -282,6 +354,9 @@ export function buildChoices(
     {
       name: `Use this folder: ${displayDestination(bucket, view.prefix)}`,
       value: { type: "select" },
+      ...(view.unusableReason === undefined
+        ? {}
+        : { disabled: `(cannot upload here: ${view.unusableReason})` }),
     },
   ];
   if (view.prefix !== "") {

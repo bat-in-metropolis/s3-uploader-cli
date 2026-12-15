@@ -5,17 +5,31 @@
 import {
   HeadBucketCommand,
   ListObjectsV2Command,
+  PutObjectCommand,
   type ListObjectsV2CommandInput,
   type ListObjectsV2CommandOutput,
 } from "@aws-sdk/client-s3";
+import type { Readable } from "node:stream";
 import { vi } from "vitest";
 import type { S3Like } from "../src/s3.ts";
+import type { PutLike } from "../src/upload.ts";
 import { syntheticConfig } from "./fixtures.ts";
 
 export type SentCommand = {
   readonly name: string;
   readonly input: Record<string, unknown>;
 };
+
+/** Reads a PutObject body stream to the end, as S3 would. */
+export async function readBody(
+  input: Record<string, unknown>,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of input["Body"] as Readable) {
+    chunks.push(Buffer.from(chunk as Uint8Array));
+  }
+  return Buffer.concat(chunks);
+}
 
 /** An error shaped like the SDK's: status in $metadata, raw response in a hidden $response. */
 export function sdkError(
@@ -86,7 +100,9 @@ export function fakeS3(handler: FakeS3Handler) {
         ? "HeadBucket"
         : command instanceof ListObjectsV2Command
           ? "ListObjectsV2"
-          : "OTHER";
+          : command instanceof PutObjectCommand
+            ? "PutObject"
+            : "OTHER";
     const input = (command as { input: Record<string, unknown> }).input;
     const entry = { name, input };
     sent.push(entry);
@@ -94,15 +110,29 @@ export function fakeS3(handler: FakeS3Handler) {
     if (result instanceof Error) throw result;
     return result;
   });
-  return { client: { send, destroy } as unknown as S3Like, sent, destroy };
+  return {
+    client: { send, destroy } as unknown as S3Like & PutLike,
+    sent,
+    destroy,
+  };
 }
 
-/** A bucket in the configured Region containing the given keys. */
+/**
+ * A bucket in the configured Region containing the given keys. PutObject reads
+ * the whole body and succeeds unless the key exists (412, like IfNoneMatch).
+ */
 export function bucketWith(
   keys: readonly string[],
   pageSize = 1000,
 ): FakeS3Handler {
-  return ({ name, input }) => {
+  return async ({ name, input }) => {
+    if (name === "PutObject") {
+      await readBody(input);
+      if (keys.includes(String(input["Key"]))) {
+        return sdkError("PreconditionFailed", 412);
+      }
+      return { $metadata: { httpStatusCode: 200 }, ETag: '"synthetic-etag"' };
+    }
     if (name === "HeadBucket") {
       return {
         $metadata: { httpStatusCode: 200 },

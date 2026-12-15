@@ -1,3 +1,22 @@
+import { confirm } from "@inquirer/prompts";
+
+/**
+ * Asks a yes/no question that defaults to No. Ctrl-C (ExitPromptError) counts
+ * as No. Used before running aws sso login and before uploading.
+ */
+export async function confirmDefaultNo(
+  message: string,
+  context?: Parameters<typeof confirm>[1],
+): Promise<boolean> {
+  try {
+    return await confirm({ message, default: false }, context);
+  } catch (error) {
+    if (error instanceof Error && error.name === "ExitPromptError")
+      return false;
+    throw error;
+  }
+}
+
 /**
  * Code point ranges that can move the cursor, rewrite or hide terminal output,
  * or reorder text: C0/C1 controls (including ESC), DEL, and invisible or

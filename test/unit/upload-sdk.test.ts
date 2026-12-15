@@ -1,0 +1,245 @@
+/**
+ * Sends PutObject through the pinned @aws-sdk/client-s3 offline: the real
+ * serializer, checksum middleware, retry strategy, signer and deserializer
+ * run, and each request is answered in-process just before it would reach
+ * the network. Nothing here contacts AWS.
+ */
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import type { S3Client } from "@aws-sdk/client-s3";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CredentialProvider } from "../../src/auth.ts";
+import { openLocalFile, type LocalFile } from "../../src/local-file.ts";
+import { createS3Client } from "../../src/s3.ts";
+import { uploadObject } from "../../src/upload.ts";
+import { syntheticConfig } from "../fixtures.ts";
+
+const PROVIDED_KEY_ID = "SYNTHETIC-PROVIDED-KEY-ID";
+const providedCredentials = (async () => ({
+  accessKeyId: PROVIDED_KEY_ID,
+  secretAccessKey: "synthetic-provided-value",
+  sessionToken: "synthetic-provided-session",
+})) as unknown as CredentialProvider;
+
+interface Captured {
+  method: string;
+  hostname: string;
+  path: string;
+  headers: Record<string, string>;
+  body: Buffer;
+}
+
+interface Reply {
+  statusCode: number;
+  headers?: Record<string, string>;
+  body?: string;
+  error?: Error;
+}
+
+async function drain(body: unknown): Promise<Buffer> {
+  if (body === undefined || body === null) return Buffer.alloc(0);
+  if (typeof body === "string" || body instanceof Uint8Array)
+    return Buffer.from(body);
+  const chunks: Buffer[] = [];
+  for await (const chunk of body as Readable)
+    chunks.push(Buffer.from(chunk as Uint8Array));
+  return Buffer.concat(chunks);
+}
+
+function offlineWriter(reply: (attempt: number) => Reply, maxAttempts = 1) {
+  const client = createS3Client(syntheticConfig, providedCredentials, {
+    maxAttempts,
+  });
+  const requests: Captured[] = [];
+  client.middlewareStack.add(
+    () => async (args) => {
+      const request = args.request as Captured & { body: unknown };
+      requests.push({
+        method: request.method,
+        hostname: request.hostname,
+        path: request.path,
+        headers: { ...request.headers },
+        body: await drain(request.body),
+      });
+      const r = reply(requests.length);
+      if (r.error) throw r.error;
+      return {
+        response: {
+          statusCode: r.statusCode,
+          headers: r.headers ?? {},
+          body: Readable.from([Buffer.from(r.body ?? "")]),
+        },
+      } as never;
+    },
+    { step: "deserialize", priority: "low", name: "offlineReply" },
+  );
+  return { client: client as S3Client, requests };
+}
+
+const XML_ERROR = (code: string) =>
+  `<?xml version="1.0" encoding="UTF-8"?><Error><Code>${code}</Code><Message>synthetic</Message></Error>`;
+
+let dir: string;
+let file: LocalFile;
+const CONTENT = Buffer.from(
+  "synthetic upload content for the SDK test\n".repeat(100),
+);
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "bb-upload-put-"));
+  const path = join(dir, "report.pdf");
+  writeFileSync(path, CONTENT);
+  file = await openLocalFile(path);
+});
+
+afterEach(async () => {
+  await file.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe("PutObject request through the pinned SDK", () => {
+  it("is a single fixed-length, conditional, owner-checked PUT carrying the SHA-256 checksum", async () => {
+    const { client, requests } = offlineWriter(() => ({
+      statusCode: 200,
+      headers: {
+        etag: '"synthetic-etag"',
+        "x-amz-version-id": "synthetic-version",
+      },
+    }));
+    const key = "legal/Q1 Résumés/report.pdf";
+    const outcome = await uploadObject(client, syntheticConfig, key, file);
+    expect(outcome).toEqual({
+      status: "uploaded",
+      eTag: '"synthetic-etag"',
+      versionId: "synthetic-version",
+    });
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    expect(request?.method).toBe("PUT");
+    expect(request?.hostname).toBe(
+      `${syntheticConfig.bucket}.s3.${syntheticConfig.region}.amazonaws.com`,
+    );
+    expect(request?.path).toBe("/legal/Q1%20R%C3%A9sum%C3%A9s/report.pdf");
+
+    const headers = request?.headers ?? {};
+    expect(headers["if-none-match"]).toBe("*");
+    expect(headers["x-amz-expected-bucket-owner"]).toBe(
+      syntheticConfig.expectedBucketOwner,
+    );
+    expect(headers["content-length"]).toBe(String(CONTENT.length));
+    expect(headers["content-type"]).toBe("application/pdf");
+    expect(headers["x-amz-checksum-sha256"]).toBe(
+      createHash("sha256").update(CONTENT).digest("base64"),
+    );
+    // Our checksum header stops the SDK adding its own streaming CRC32 trailer.
+    expect(headers["content-encoding"]).toBeUndefined();
+    expect(headers["x-amz-trailer"]).toBeUndefined();
+    expect(headers["x-amz-decoded-content-length"]).toBeUndefined();
+    expect(headers["transfer-encoding"]).toBeUndefined();
+    // Nothing that changes access or encryption.
+    for (const name of Object.keys(headers)) {
+      expect(name).not.toMatch(
+        /^x-amz-(acl|grant-|server-side-encryption|tagging|storage-class|meta-|object-lock|website-redirect)/,
+      );
+    }
+    // Signed with the provided credentials; the conditional and owner headers are signed too.
+    const authorization = headers["authorization"] ?? "";
+    expect(authorization).toContain(`Credential=${PROVIDED_KEY_ID}/`);
+    expect(authorization).toMatch(/SignedHeaders=[^,]*if-none-match/);
+    expect(authorization).toMatch(/SignedHeaders=[^,]*x-amz-checksum-sha256/);
+    expect(authorization).toMatch(
+      /SignedHeaders=[^,]*x-amz-expected-bucket-owner/,
+    );
+    expect(request?.body.equals(CONTENT)).toBe(true);
+  });
+
+  it.each([
+    [412, "PreconditionFailed", "exists"],
+    [409, "ConditionalRequestConflict", "conflict"],
+    [400, "BadDigest", "content-changed"],
+    [403, "AccessDenied", "access-denied"],
+  ])(
+    "parses HTTP %i %s as a definite rejection",
+    async (statusCode, code, reason) => {
+      const { client, requests } = offlineWriter(() => ({
+        statusCode,
+        headers: { "content-type": "application/xml" },
+        body: XML_ERROR(code),
+      }));
+      await expect(
+        uploadObject(client, syntheticConfig, "k.pdf", file),
+      ).resolves.toMatchObject({
+        status: "rejected",
+        reason,
+      });
+      expect(requests).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [500, "InternalError"],
+    [503, "SlowDown"],
+  ])(
+    "sends HTTP %i %s exactly once and reports an uncertain outcome",
+    async (statusCode, code) => {
+      const { client, requests } = offlineWriter(() => ({
+        statusCode,
+        headers: { "content-type": "application/xml" },
+        body: XML_ERROR(code),
+      }));
+      const outcome = await uploadObject(
+        client,
+        syntheticConfig,
+        "k.pdf",
+        file,
+      );
+      expect(outcome.status).toBe("uncertain");
+      expect(requests).toHaveLength(1);
+    },
+  );
+
+  it("sends a request that fails in transit exactly once and reports an uncertain outcome", async () => {
+    const { client, requests } = offlineWriter(() => ({
+      statusCode: 0,
+      error: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+    }));
+    const outcome = await uploadObject(client, syntheticConfig, "k.pdf", file);
+    expect(outcome.status).toBe("uncertain");
+    expect(requests).toHaveLength(1);
+  });
+
+  it("is never retried: the SDK refuses to retry a stream body, and the upload client allows one attempt", async () => {
+    // Even with the SDK default of 3 attempts, a failed stream upload is not resent.
+    const defaults = offlineWriter(
+      () => ({
+        statusCode: 500,
+        headers: { "content-type": "application/xml" },
+        body: XML_ERROR("InternalError"),
+      }),
+      3,
+    );
+    await uploadObject(defaults.client, syntheticConfig, "k.pdf", file);
+    expect(defaults.requests).toHaveLength(1);
+    // The upload client additionally sets maxAttempts to 1.
+    const single = offlineWriter(() => ({ statusCode: 200 }));
+    await expect(single.client.config.maxAttempts()).resolves.toBe(1);
+  });
+
+  it("prints no SDK diagnostics to the console when an upload fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { client } = offlineWriter(() => ({
+        statusCode: 412,
+        headers: { "content-type": "application/xml" },
+        body: XML_ERROR("PreconditionFailed"),
+      }));
+      await uploadObject(client, syntheticConfig, "k.pdf", file);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

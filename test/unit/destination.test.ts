@@ -3,6 +3,9 @@ import { Separator } from "@inquirer/prompts";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildChoices,
+  buildObjectKey,
+  fileNameProblem,
+  MAX_KEY_BYTES,
   describePrefixStatus,
   displayDestination,
   displayFolderName,
@@ -100,8 +103,12 @@ describe("display helpers", () => {
 
   it("describes each destination status", () => {
     expect(describePrefixStatus("exists")).toBe("existing folder");
-    expect(describePrefixStatus("empty")).toContain("ask for confirmation");
-    expect(describePrefixStatus("access-denied")).toContain("unverified");
+    expect(describePrefixStatus("empty")).toBe(
+      "new or empty folder (nothing is visible under this prefix)",
+    );
+    expect(describePrefixStatus("access-denied")).toBe(
+      "unverified (listing this prefix is not permitted)",
+    );
   });
 });
 
@@ -456,5 +463,124 @@ describe("promptForAction (real select prompt)", () => {
     expect(run.screen()).toContain("s3://example-bucket/legal/");
     expect(run.screen()).toContain("\\u{1b}[2Jx/");
     expect(run.screen()).not.toContain("\u001b[2Jx");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 5: the final object key
+
+describe("buildObjectKey", () => {
+  it.each([
+    ["", "report.pdf", "report.pdf"],
+    ["legal/pdf/", "report.pdf", "legal/pdf/report.pdf"],
+    [
+      "Q1 Reports/",
+      "R\u00e9sum\u00e9 2026.pdf",
+      "Q1 Reports/R\u00e9sum\u00e9 2026.pdf",
+    ],
+    ["Legal/", "Re\u0301sume\u0301.PDF", "Legal/Re\u0301sume\u0301.PDF"],
+    ["\u6587\u66f8/", "\u6587\u66f8.txt", "\u6587\u66f8/\u6587\u66f8.txt"],
+  ])("joins %j and %j without rewriting either", (prefix, name, key) => {
+    expect(buildObjectKey(prefix, name)).toEqual({ ok: true, key });
+  });
+
+  it("accepts exactly 1,024 UTF-8 bytes and rejects 1,025", () => {
+    expect(MAX_KEY_BYTES).toBe(1024);
+    const prefix = `${"a".repeat(1013)}/`;
+    expect(buildObjectKey(prefix, "report.pdf")).toMatchObject({ ok: true });
+    expect(buildObjectKey(`a${prefix}`, "report.pdf")).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining("1025 bytes"),
+    });
+  });
+
+  it("counts multi-byte characters as UTF-8 bytes, not characters", () => {
+    const prefix = `${"\u00e9".repeat(500)}/`; // 1001 bytes, 501 characters
+    expect(buildObjectKey(prefix, "a".repeat(23))).toMatchObject({ ok: true });
+    expect(buildObjectKey(prefix, "a".repeat(24))).toMatchObject({ ok: false });
+  });
+
+  it.each([
+    ["legal//", "empty folder name"],
+    ["legal/../", '"." or ".."'],
+    [" padded /", "whitespace"],
+    ["legal/\u001b[2J/", "control or formatting characters"],
+    ["back\\slash/", '"\\"'],
+  ])("refuses, without changing, an S3 folder %j", (prefix, reason) => {
+    const result = buildObjectKey(prefix, "report.pdf");
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.reason).toContain(
+      "this folder cannot be used as an upload destination",
+    );
+    expect(!result.ok && result.reason).toContain(reason);
+  });
+});
+
+describe("fileNameProblem", () => {
+  it.each([
+    "report.pdf",
+    "R\u00e9sum\u00e9.pdf",
+    "a b c.txt",
+    "no-extension",
+    ".hidden",
+  ])("accepts %j", (name) => {
+    expect(fileNameProblem(name)).toBeUndefined();
+  });
+
+  it.each([
+    ["", "empty"],
+    [".", "relative path segment"],
+    ["..", "relative path segment"],
+    ["a\\b.pdf", '"/" or "\\"'],
+    [" report.pdf", "whitespace"],
+    ["report.pdf ", "whitespace"],
+    ["re\u202eport.pdf", "control or formatting"],
+    ["line\nbreak.pdf", "control or formatting"],
+  ])("rejects %j", (name, reason) => {
+    expect(fileNameProblem(name)).toContain(reason);
+  });
+});
+
+describe("navigation with unusable destinations", () => {
+  it("lets an unusable folder be browsed but not chosen", async () => {
+    const { deps, views } = harness(
+      {
+        "": { "": page({ folders: [" padded/"] }) },
+        " padded/": { "": page({ objectCount: 1 }) },
+      },
+      [
+        { type: "open", prefix: " padded/" },
+        { type: "select" },
+        { type: "back" },
+        { type: "select" },
+      ],
+    );
+    const result = await navigateToDestination({
+      ...deps,
+      unusableReason: (prefix) => {
+        const key = buildObjectKey(prefix, "report.pdf");
+        return key.ok ? undefined : key.reason;
+      },
+    });
+    expect(result).toEqual({ prefix: "", status: "exists" });
+    expect(
+      views.map((v) => [v.prefix, v.unusableReason !== undefined]),
+    ).toEqual([
+      ["", false],
+      [" padded/", true],
+      [" padded/", true],
+      ["", false],
+    ]);
+  });
+
+  it("shows the reason on a disabled choice", () => {
+    const choices = buildChoices("example-bucket", {
+      ...VIEW,
+      unusableReason: "the reason",
+    });
+    const first = choices[0];
+    expect(first instanceof Separator ? undefined : first?.disabled).toBe(
+      "(cannot upload here: the reason)",
+    );
   });
 });

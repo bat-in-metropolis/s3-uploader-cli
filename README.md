@@ -1,8 +1,8 @@
 # bb-upload
 
-A TypeScript CLI for uploading one local document to Amazon S3. The current release loads machine-local configuration, resolves AWS credentials from an existing IAM Identity Center (SSO) profile, verifies the signed-in account and permission set with STS GetCallerIdentity, verifies the bucket owner and Region with S3 HeadBucket, and lets you choose a destination folder interactively or with `--dest`. It then reports that upload support is not available yet. File validation and upload, object overview, clipboard support, and global installation are planned for subsequent phases.
+A TypeScript CLI for uploading one local document to Amazon S3. The current release loads machine-local configuration, resolves AWS credentials from an existing IAM Identity Center (SSO) profile, verifies the signed-in account and permission set with STS GetCallerIdentity, verifies the bucket owner and Region with S3 HeadBucket, and lets you choose a destination folder interactively or with `--dest`. It validates the local file, shows a complete upload summary, asks for confirmation (default No), verifies the identity, bucket and file again, and sends one conditional PutObject that can never overwrite an existing object. Object overview, clipboard support, and global installation are planned for subsequent phases.
 
-The CLI is read-only. Its only AWS requests are GetCallerIdentity, HeadBucket and ListObjectsV2 (plus the SSO credential exchange and token refresh that the SDK performs). `test/unit/read-only-guard.test.ts` fails if source code imports any other S3 operation.
+Its only AWS requests are GetCallerIdentity, HeadBucket, ListObjectsV2 and, after explicit confirmation, one PutObject (plus the SSO credential exchange and token refresh that the SDK performs). `test/unit/aws-command-allowlist.test.ts` fails if source or compiled code uses any other AWS command, uses an allowed command outside its module, or references multipart uploads, presigned URLs, ACLs, grants, encryption, storage class, tagging or object lock settings.
 
 ## Run locally
 
@@ -18,12 +18,20 @@ nvm exec 26.14.0 pnpm start --version
 `pnpm dev` uses Node's native TypeScript support. `pnpm build` compiles ESM with plain `tsc` and marks the macOS executable `dist/cli.js` runnable. Rebuild after editing source to update `pnpm start`. The package bin name is `bb-upload`. Its current development shebang uses the active Node. The later global install will bind the command to the pinned runtime and verify it from an older-Node project.
 
 ```sh
-bb-upload report.pdf                      # choose the folder with arrow keys and Enter
-bb-upload report.pdf --dest legal/pdf/    # check a typed destination instead
-bb-upload report.pdf --dest /             # the bucket root
+bb-upload ~/Downloads/report.pdf                   # choose the folder with arrow keys and Enter
+bb-upload report.pdf --dest legal/pdf/             # use a typed destination instead
+bb-upload report.pdf --dest /                      # the bucket root
+bb-upload report.pdf --dest legal/pdf/ --dry-run   # every check, no upload request
 ```
 
-Help and version exit with 0 and never load configuration or contact AWS. Invalid arguments, an invalid `--dest`, and running without a terminal and without `--dest` exit with 2, before any configuration is read. Every other outcome exits with 1 while upload support is unavailable, including a successful destination choice and a cancelled one.
+| Exit status | Meaning                                                                                                                                                               |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0           | Uploaded, dry run completed, help or version                                                                                                                          |
+| 1           | Nothing was uploaded: a file, configuration, identity, bucket or destination problem, a cancelled prompt, or a definite rejection by S3 (for example, the key exists) |
+| 2           | Usage error, checked before the file or configuration is read: invalid arguments, an invalid `--dest` or object key, or no terminal                                   |
+| 3           | The upload outcome is unknown (no response or a server error after the request was sent). Check the key before trying again                                           |
+
+Help and version never load configuration or contact AWS. Folder navigation and the upload confirmation need a terminal. Without one, `--dest` with `--dry-run` still works; anything else exits with 2.
 
 ## Development checks
 
@@ -37,14 +45,16 @@ Use the pinned runtime for each command, for example `nvm exec 26.14.0 pnpm test
 | `pnpm lint`                         | Check ESLint rules                                                         |
 | `pnpm format` / `pnpm format:check` | Apply or verify Prettier formatting                                        |
 
-`src/cli.ts` parses arguments, then loads configuration (`src/config.ts`), authenticates (`src/auth.ts`), verifies the bucket and lists folders (`src/s3.ts`), and selects the destination (`src/destination.ts`). `src/terminal.ts` escapes untrusted text before it is printed. `runCli` is asynchronous, never rejects, and returns the exit status. Only the executable entry sets the process exit code. Source files import each other with `.ts` specifiers so `node src/cli.ts` runs directly; `tsc` rewrites them to `.js` (`rewriteRelativeImportExtensions`).
+`src/cli.ts` parses arguments, opens and checks the local file (`src/local-file.ts`), then loads configuration (`src/config.ts`), authenticates (`src/auth.ts`), verifies the bucket and lists folders (`src/s3.ts`), selects the destination and builds the object key (`src/destination.ts`), and uploads (`src/upload.ts`, the only module that writes). `src/terminal.ts` escapes untrusted text before it is printed. `runCli` is asynchronous, never rejects, and returns the exit status. Only the executable entry sets the process exit code. Source files import each other with `.ts` specifiers so `node src/cli.ts` runs directly; `tsc` rewrites them to `.js` (`rewriteRelativeImportExtensions`).
 
 Vitest discovers tests only under `test/`, and none of them contact AWS:
 
-- `test/unit/config.test.ts`, `auth.test.ts`, `s3.test.ts`, `destination.test.ts`, `terminal.test.ts` and `cli.test.ts` exercise the modules with injected fakes. `test/s3-fake.ts` simulates S3 listing (prefixes, delimiter, pagination) over a synthetic key list. The folder prompt is driven with real key presses through in-memory streams.
+- `test/unit/config.test.ts`, `auth.test.ts`, `s3.test.ts`, `destination.test.ts`, `upload.test.ts`, `terminal.test.ts` and `cli.test.ts` exercise the modules with injected fakes. `cli.test.ts` covers the confirmation, dry run, re-verification and upload outcome matrix, and that no PutObject is sent when any prerequisite fails.
+- `test/unit/local-file.test.ts` checks file validation against real files in a temporary folder: paths, symbolic links, FIFOs, permissions, size limits (with sparse files), Unicode names, and changes after validation. `test/s3-fake.ts` simulates S3 listing (prefixes, delimiter, pagination) over a synthetic key list. The folder prompt is driven with real key presses through in-memory streams.
 - `test/unit/auth-sdk.test.ts` runs the pinned AWS SDK against a temporary synthetic home directory and in-process HTTP responses. It pins the error classification to the SDK's real messages and checks that ambient credentials and endpoint overrides are ignored.
 - `test/unit/s3-sdk.test.ts` sends HeadBucket and ListObjectsV2 through the pinned S3 client (real serializer, signer and deserializer) and answers in-process. It checks the signed credentials, endpoint and `x-amz-expected-bucket-owner` header, the Region header on success and error responses, that redirects are not followed, and that one SSO provider signs both STS and S3 requests.
-- `test/unit/read-only-guard.test.ts` statically rejects any S3 write operation in `src/`.
+- `test/unit/upload-sdk.test.ts` sends PutObject through the pinned S3 client offline. It checks the signed `if-none-match: *`, `x-amz-expected-bucket-owner` and `x-amz-checksum-sha256` headers, a fixed `content-length` with no chunked or trailer encoding, no ACL or encryption headers, the exact body bytes, the parsing of real 412, 409, 400 and 403 error responses, and that a failed upload is sent exactly once.
+- `test/unit/aws-command-allowlist.test.ts` enforces the AWS command allowlist on `src/` and `dist/`.
 - `test/workflow/cli-entry.test.ts` runs `node src/cli.ts` as a child process with a synthetic environment.
 
 ## Local configuration
@@ -82,11 +92,45 @@ Folder navigation lists one level at a time with ListObjectsV2, `Delimiter` `/` 
 
 Typed `--dest` values follow rules defined in Phase 4: `/` means the bucket root; otherwise the value must not be empty or start with `/`, a missing trailing `/` is added, and empty, `.` or `..` folder names, folder names with leading or trailing whitespace, `\`, control or formatting characters, and prefixes over 1,023 UTF-8 bytes are rejected. Nothing is case-folded, trimmed or Unicode-normalized. Folders chosen by navigation already exist in S3 and are used as returned.
 
-A destination is reported as an existing folder (something is visible under it, or it is the root), a new or empty folder (nothing visible), or unverified (listing it is not permitted). A failed listing never counts as "does not exist": network and other operational failures stop the run. The upload phase will ask for confirmation before using a new or unverified prefix.
+A destination is reported as an existing folder (something is visible under it, or it is the root), a new or empty folder (nothing visible), or unverified (listing it is not permitted). A failed listing never counts as "does not exist": network and other operational failures stop the run. Uploading to a new or unverified destination needs an extra confirmation.
+
+## File validation and upload
+
+The file argument may be absolute, relative to the current folder, or start with `~/`. `~user` paths and paths ending in `/` are rejected. Before configuration is read or AWS is contacted, bb-upload:
+
+1. reads the path with `lstat` and rejects a missing path, a symbolic link as the final component (links in parent folders are followed), a folder, and anything that is not a regular file;
+2. opens it read-only with `O_NOFOLLOW` and `O_NONBLOCK`, and checks that the opened file is the one inspected (same device and inode);
+3. rejects an empty file and anything over 100 MiB (104,857,600 bytes);
+4. computes the SHA-256 of the content from the open handle, and fails if the file changed while it was read;
+5. derives the content type from the file extension (a built-in table; unknown extensions use `application/octet-stream`).
+
+The object key is the destination prefix followed by the file name, unchanged. The file name may not be empty, `.` or `..`, contain `/`, `\`, control or formatting characters, or start or end with whitespace. The whole key must be at most 1,024 UTF-8 bytes. Both modes use the same check (`buildObjectKey`): a typed `--dest` that would produce an invalid key exits with 2, and a navigated folder that cannot produce a valid key is shown but cannot be chosen. Existing S3 prefixes are never rewritten.
+
+The summary shows the account and permission set, bucket, owner and Region, local path, size, content type, destination and its status, the exact object key, and the full `s3://` object address. A new/empty or unverified destination asks an extra question first; both questions default to No, and Ctrl+C or an unavailable terminal counts as No. `--dry-run` runs every read-only check, prints the summary, and exits 0 without asking or sending PutObject.
+
+After confirmation, bb-upload verifies the identity again with the same credential provider. If the SSO session had to be renewed, the provider changes, so the summary is shown again and confirmation is asked again. It then creates the write client from the re-verified provider with `maxAttempts` set to 1, repeats the bucket owner and Region check, and checks that the file is unchanged: same path, same device and inode, not replaced by a link, and the same size, modification time and change time. The upload is one PutObject, streamed from the same open file handle, with `IfNoneMatch: "*"`, `ExpectedBucketOwner`, `ContentLength`, `ContentType` and `ChecksumSHA256`, and nothing else. S3 refuses the write with 412 if the key exists, so overwrite protection never relies on an earlier existence check. The SDK sends no automatic retry: the client allows one attempt, and the SDK also refuses to retry a streamed body.
+
+Outcomes are reported as one of:
+
+- **Uploaded** (2xx): the object address, ETag and version ID, exit 0.
+- **Rejected** (exit 1): 412 (an object already exists), 409 (a concurrent conditional write), 400 BadDigest, InvalidDigest or IncompleteBody (the bytes received did not match the checked file), 403, any other 4xx, a Region mismatch, or a credential failure before sending.
+- **Uncertain** (exit 3): a 5xx, a successful status whose response could not be read, or no response at all after the request may have been sent. The object may or may not exist. Running bb-upload again is safe because it cannot overwrite: if the object was stored, the new attempt is refused with 412.
+
+The upload stream, both S3 clients and the file handle are closed on every path, including cancellation and errors.
+
+### Limits of local file protection
+
+- The open handle pins the inode, so renaming or replacing the path after validation cannot change what is uploaded, and such a replacement is detected before the write. Writes into the same file are detected by size, modification time and change time before the write, and by S3 itself during the upload: changed bytes no longer match `ChecksumSHA256`, so S3 rejects them and stores nothing.
+- A process that changes the file and then restores its size and timestamps between the final check and the read can only make the upload fail the checksum; it cannot make different content be stored.
+- Timestamps come from the file system. A file on a network or FUSE file system with unreliable timestamps relies on the checksum alone.
+- macOS has no mandatory file locks, so other processes are not prevented from writing to the file; they are only detected.
 
 ## Known gaps before release
 
-- Ctrl+C exits with status 1 (treated as cancel) in the SSO prompt and the folder prompt. Consistent interrupt handling (for example status 130) is tracked for completion before the final release.
+- Ctrl+C exits with status 1 (treated as cancel) in the SSO, folder and upload prompts. Consistent interrupt handling (for example status 130) is tracked for completion before the final release.
+- S3 folder names that typed `--dest` rules reject (empty segments, `.` or `..`, leading or trailing whitespace, `\`, control or formatting characters) can be browsed but not chosen as an upload destination. Whether to support such folders is tracked as an open decision.
+- Credentials are re-verified with STS just before the write, but the SDK may still refresh them between that check and PutObject. The provider is the same SSO profile and role, so the refreshed credentials belong to the verified identity.
+- The live-test runner and `live-policy.json` enforcement are not implemented yet. Until then, any development upload is run by the operator after explicit, per-write approval.
 - Listing does not request `EncodingType=url`, so an object key containing characters that XML 1.0 cannot represent may make a listing fail. The run then stops with an error; nothing is guessed.
 - The Identity Center role suffix format (16 lowercase hexadecimal characters) is inferred from AWS's published examples and was confirmed once against a real role on 2026-12-15 without revealing it. AWS documents the suffix only as unique; if the format changes, verification fails closed.
 

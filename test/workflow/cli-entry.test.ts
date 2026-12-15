@@ -1,10 +1,17 @@
 /**
  * Runs the real executable entry point (node src/cli.ts) as a child process
  * with a minimal synthetic environment: a temporary HOME, no inherited AWS_*
- * variables, and a non-interactive stdin. No test here reaches AWS.
+ * variables, the temporary HOME as working directory, and a non-interactive
+ * stdin. No test here reaches AWS.
  */
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,9 +20,12 @@ import { syntheticConfig } from "../fixtures.ts";
 
 const ENTRY = resolve(import.meta.dirname, "../../src/cli.ts");
 let home: string;
+let report: string;
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "bb-upload-cli-"));
+  report = join(home, "report.pdf");
+  writeFileSync(report, "synthetic document\n");
 });
 
 afterEach(() => {
@@ -35,7 +45,7 @@ function run(args: string[], extraEnv: Record<string, string> = {}) {
       const child = execFile(
         process.execPath,
         [ENTRY, ...args],
-        { env, timeout: 20_000 },
+        { env, cwd: home, timeout: 20_000 },
         (error, stdout, stderr) => {
           const code = error
             ? typeof error.code === "number"
@@ -95,8 +105,41 @@ describe("bb-upload entry point", () => {
     );
   });
 
+  it("exits 2 without a terminal to confirm an upload, before reading the file or configuration", async () => {
+    const result = await run(["missing.pdf", "--dest", "reports/"]);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(
+      "no terminal is available to confirm the upload",
+    );
+  });
+
+  it("reports a missing file before reading configuration", async () => {
+    const result = await run([
+      "missing.pdf",
+      "--dest",
+      "reports/",
+      "--dry-run",
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(
+      // process.cwd() reports the real path (/var is a symbolic link on macOS).
+      `bb-upload: File not found: ${join(realpathSync(home), "missing.pdf")}\nNo file was uploaded.\n`,
+    );
+  });
+
+  it("resolves a home-relative path and rejects a folder before reading configuration", async () => {
+    mkdirSync(join(home, "docs"));
+    const result = await run(["~/docs", "--dest", "reports/", "--dry-run"]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(
+      `${join(home, "docs")} is a folder, not a file.`,
+    );
+    expect(result.stderr).not.toContain("Configuration");
+  });
+
   it("explains a missing configuration file at the default path", async () => {
-    const result = await run(["report.pdf", "--dest", "reports/"]);
+    const result = await run([report, "--dest", "reports/", "--dry-run"]);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain(
       `Configuration file not found: ${join(home, ".config", "bb-upload", "config.json")}`,
@@ -109,7 +152,7 @@ describe("bb-upload entry point", () => {
       ...syntheticConfig,
       accountId: "synthetic-bad-value",
     });
-    const result = await run(["report.pdf", "--dest", "reports/"], {
+    const result = await run([report, "--dest", "reports/", "--dry-run"], {
       XDG_CONFIG_HOME: xdg,
     });
     expect(result.code).toBe(1);
@@ -128,7 +171,7 @@ describe("bb-upload entry point", () => {
       join(home, ".aws", "config"),
       `[profile ${syntheticConfig.profile}]\nsso_start_url = https://example.invalid/start\nsso_region = us-west-2\nsso_account_id = ${syntheticConfig.accountId}\nsso_role_name = ${syntheticConfig.permissionSet}\n`,
     );
-    const result = await run(["report.pdf", "--dest", "reports/"], {
+    const result = await run([report, "--dest", "reports/", "--dry-run"], {
       XDG_CONFIG_HOME: xdg,
       AWS_ACCESS_KEY_ID: "SYNTHETIC-AMBIENT-KEY-ID",
       AWS_SECRET_ACCESS_KEY: "synthetic-ambient-value",
@@ -136,14 +179,14 @@ describe("bb-upload entry point", () => {
     expect(result.code).toBe(1);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(
-      `bb-upload: The SSO session for profile ${syntheticConfig.profile} is missing or expired. Run: aws sso login --profile ${syntheticConfig.profile}\n`,
+      `bb-upload: The SSO session for profile ${syntheticConfig.profile} is missing or expired. Run: aws sso login --profile ${syntheticConfig.profile}\nNo file was uploaded.\n`,
     );
   });
 
   it("reports a profile that is not configured for SSO", async () => {
     const xdg = join(home, "xdg");
     writeAppConfig(xdg, syntheticConfig);
-    const result = await run(["report.pdf", "--dest", "reports/"], {
+    const result = await run([report, "--dest", "reports/", "--dry-run"], {
       XDG_CONFIG_HOME: xdg,
     });
     expect(result.code).toBe(1);
