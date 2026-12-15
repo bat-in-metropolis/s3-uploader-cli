@@ -122,6 +122,9 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     questions.push(question);
     return answers.shift() ?? false;
   });
+  const copyToClipboard = vi.fn<CliDependencies["copyToClipboard"]>(
+    async () => ({ status: "copied" }),
+  );
   const views: LevelView[] = [];
   const queue = [...(options.actions ?? [])];
   const chooseFolder = vi.fn(async (_bucket: string, view: LevelView) => {
@@ -143,6 +146,7 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     isInteractive: () => options.interactive ?? true,
     chooseFolder,
     confirm,
+    copyToClipboard,
     ...options.overrides,
   });
   return {
@@ -161,7 +165,9 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     fileCalls,
     confirm,
     questions,
+    copyToClipboard,
     puts: () => s3.sent.filter((c) => c.name === "PutObject"),
+    heads: () => s3.sent.filter((c) => c.name === "HeadObject"),
   };
 }
 
@@ -707,13 +713,15 @@ describe("upload confirmation and write", () => {
     expect(result.questions).toEqual([
       `Upload to s3://${syntheticConfig.bucket}/legal/pdf/report.pdf? Existing objects are never overwritten.`,
     ]);
-    // Read checks, confirmation, then identity and bucket again, the file check, and one write.
+    // Read checks, confirmation, then identity and bucket again, the file
+    // check, one write, and the read-only overview.
     expect(log).toEqual([
       "HeadBucket",
       "ListObjectsV2",
       "HeadBucket",
       "assertUnchanged",
       "PutObject",
+      "HeadObject",
     ]);
     expect(result.authenticate).toHaveBeenCalledOnce();
     expect(result.authorizeWrite).toHaveBeenCalledOnce();
@@ -746,9 +754,8 @@ describe("upload confirmation and write", () => {
       ContentType: "application/pdf",
       ChecksumSHA256: createHash("sha256").update(CONTENT).digest("base64"),
     });
-    expect(result.stdout).toContain(
-      `Uploaded\n  s3://${syntheticConfig.bucket}/legal/pdf/report.pdf\n  ETag:    "synthetic-etag"`,
-    );
+    expect(result.stdout).toContain("Uploaded\n\nObject overview\n");
+    expect(result.stdout).toContain('  ETag:           "synthetic-etag"\n');
     // assertUnchanged is replaced above to log its position, so only close and streams are counted here.
     expect(result.fileCalls.close).toBe(1);
     expect(result.fileCalls.streams).toBe(1);
@@ -1341,8 +1348,10 @@ describe("cleanup never changes the reported result", () => {
     });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("Uploaded\n");
+    // The handler above does not store the object, so the overview is unavailable too.
     expect(result.stderr).toBe(
-      "bb-upload: warning: could not release the upload stream (StreamError). This does not change the result above.\n",
+      "bb-upload: warning: could not read the object overview: the object was not found (NotFound, HTTP 404). The upload itself succeeded.\n" +
+        "bb-upload: warning: could not release the upload stream (StreamError). This does not change the result above.\n",
     );
   });
 
@@ -1448,4 +1457,232 @@ describe("uncertain upload outcome", () => {
     expect(result.stderr).not.toMatch(/safe to (re-?run|retry)|again is safe/i);
     expect(result.puts()).toHaveLength(1);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Phase 6: object overview, Object URL and clipboard
+
+describe("object overview after a confirmed upload", () => {
+  const KEY = "legal/report.pdf";
+  const URL = `https://${syntheticConfig.bucket}.s3.${syntheticConfig.region}.amazonaws.com/legal/report.pdf`;
+
+  it("shows the overview, checks the stored SHA-256 and copies the Object URL", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+    });
+    expect(result.code).toBe(0);
+    const overview = result.stdout.slice(result.stdout.indexOf("Uploaded"));
+    expect(overview).toBe(
+      [
+        "Uploaded",
+        "",
+        "Object overview",
+        `  Key:            ${KEY}`,
+        `  S3 URI:         s3://${syntheticConfig.bucket}/${KEY}`,
+        `  Object URL:     ${URL}`,
+        `  ARN:            arn:aws:s3:::${syntheticConfig.bucket}/${KEY}`,
+        `  Region:         ${syntheticConfig.region}`,
+        `  Size:           ${CONTENT.length} bytes (${CONTENT.length} B)`,
+        "  Type:           application/pdf",
+        "  Last modified:  2026-12-16T12:00:00.000Z",
+        '  ETag:           "synthetic-etag"',
+        "  Storage class:  STANDARD",
+        "  Encryption:     AES256",
+        "  SHA-256:        matches the local file",
+        "The Object URL identifies the object; it does not grant access to it.",
+        "Object URL copied to the clipboard.",
+        "",
+      ].join("\n"),
+    );
+    expect(result.stderr).toBe("");
+    expect(result.copyToClipboard).toHaveBeenCalledOnce();
+    expect(result.copyToClipboard).toHaveBeenCalledWith(URL);
+    expect(result.heads().map((c) => c.input)).toEqual([
+      {
+        Bucket: syntheticConfig.bucket,
+        ExpectedBucketOwner: syntheticConfig.expectedBucketOwner,
+        Key: KEY,
+        ChecksumMode: "ENABLED",
+        IfMatch: '"synthetic-etag"',
+      },
+    ]);
+  });
+
+  it("names the uploaded version when the PUT returned one", async () => {
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: async (command) => {
+        if (command.name === "PutObject") {
+          await readBody(command.input);
+          return {
+            $metadata: { httpStatusCode: 200 },
+            ETag: '"e"',
+            VersionId: "synthetic-version",
+          };
+        }
+        if (command.name === "HeadObject") {
+          return {
+            $metadata: { httpStatusCode: 200 },
+            VersionId: command.input["VersionId"],
+          };
+        }
+        return base(command);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.heads()[0]?.input).toMatchObject({
+      VersionId: "synthetic-version",
+    });
+    expect(result.heads()[0]?.input).not.toHaveProperty("IfMatch");
+    expect(result.stdout).toContain("  Version ID:     synthetic-version\n");
+    expect(result.stdout).toContain("  SHA-256:        not reported by S3\n");
+  });
+
+  it("reads the overview with the read client, not the pinned write client", async () => {
+    const reader = fakeS3(bucketWith(KEYS));
+    const writer = fakeS3(bucketWith(KEYS));
+    const clients = [reader.client, writer.client];
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: { createS3Client: () => clients.shift() ?? writer.client },
+    });
+    expect(result.code).toBe(0);
+    expect(writer.sent.map((c) => c.name)).toEqual(["HeadBucket", "PutObject"]);
+    expect(reader.sent.map((c) => c.name)).toEqual([
+      "HeadBucket",
+      "ListObjectsV2",
+      "HeadObject",
+    ]);
+  });
+
+  it("keeps the upload successful when the overview cannot be read", async () => {
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: (command) =>
+        command.name === "HeadObject"
+          ? sdkError("Unknown", 403)
+          : base(command),
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(`  Object URL:     ${URL}\n`);
+    expect(result.stdout).toContain('  ETag:           "synthetic-etag"\n');
+    expect(result.stdout).not.toContain("Last modified");
+    expect(result.stderr).toBe(
+      "bb-upload: warning: could not read the object overview: access denied (Unknown, HTTP 403); reading object metadata needs s3:GetObject. The upload itself succeeded.\n",
+    );
+    expect(result.copyToClipboard).toHaveBeenCalledWith(URL);
+  });
+
+  it("warns when the stored SHA-256 differs from the local file", async () => {
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: async (command) => {
+        const answer = await base(command);
+        return command.name === "HeadObject"
+          ? { ...(answer as object), ChecksumSHA256: "b3RoZXI=" }
+          : answer;
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(
+      "  SHA-256:        DOES NOT MATCH the local file\n",
+    );
+    expect(result.stderr).toContain(
+      "the SHA-256 that S3 reports for this object does not match the local file",
+    );
+  });
+
+  it("does not copy with --no-copy", async () => {
+    const result = await invoke(
+      ["report.pdf", "--dest", "legal/", "--no-copy"],
+      {
+        answers: [true],
+      },
+    );
+    expect(result.code).toBe(0);
+    expect(result.copyToClipboard).not.toHaveBeenCalled();
+    expect(result.stdout).not.toContain("clipboard");
+    expect(result.heads()).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      { status: "unsupported" } as const,
+      "Object URL not copied: clipboard copying is supported on macOS only.\n",
+    ],
+    [
+      { status: "unavailable" } as const,
+      "Object URL not copied: pbcopy was not found.\n",
+    ],
+    [
+      { status: "failed", detail: "timed out" } as const,
+      "Object URL not copied: pbcopy failed (timed out).\n",
+    ],
+  ])(
+    "reports a clipboard result of %j without changing the exit status",
+    async (copied, note) => {
+      const result = await invoke(["report.pdf", "--dest", "legal/"], {
+        answers: [true],
+        overrides: { copyToClipboard: async () => copied },
+      });
+      expect(result.code).toBe(0);
+      expect(result.stdout.endsWith(note)).toBe(true);
+    },
+  );
+
+  it("shows the Object URL in the summary, including for a dry run", async () => {
+    const result = await invoke([
+      "report.pdf",
+      "--dest",
+      "legal/",
+      "--dry-run",
+    ]);
+    expect(result.stdout).toContain(`  Object URL:     ${URL}\n`);
+  });
+
+  const notUploaded: [string, string[], InvokeOptions, number][] = [
+    ["a dry run", ["--dest", "legal/", "--dry-run"], {}, 0],
+    ["a declined confirmation", ["--dest", "legal/"], { answers: [false] }, 1],
+    [
+      "a rejected upload (412)",
+      ["--dest", "legal/pdf/"],
+      { answers: [true], s3: bucketWith([...KEYS, "legal/pdf/report.pdf"]) },
+      1,
+    ],
+    [
+      "an uncertain upload (500)",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        s3: bucketScript({ put: () => sdkError("InternalError", 500) }),
+      },
+      3,
+    ],
+    [
+      "a failed write authorization",
+      ["--dest", "legal/"],
+      {
+        answers: [true],
+        overrides: {
+          authorizeWrite: () =>
+            Promise.reject(new AuthError("network", "offline")),
+        },
+      },
+      1,
+    ],
+    ["cancelled navigation", [], { actions: [{ type: "cancel" }] }, 1],
+  ];
+  it.each(notUploaded)(
+    "neither reads the overview nor copies after %s",
+    async (_label, extra, options, code) => {
+      const result = await invoke(["report.pdf", ...extra], options);
+      expect(result.code).toBe(code);
+      expect(result.heads()).toEqual([]);
+      expect(result.copyToClipboard).not.toHaveBeenCalled();
+      expect(result.stdout).not.toContain("Object overview");
+    },
+  );
 });

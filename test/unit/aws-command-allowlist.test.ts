@@ -1,5 +1,6 @@
 /**
- * Strict AWS command allowlist, approved through Phase 5. It fails if source
+ * Strict AWS command allowlist, approved through Phase 5 and extended in
+ * Phase 6 with read-only HeadObject. It fails if source
  * or compiled code uses any AWS SDK command other than these, if a command is
  * used outside the module approved for it, or if the code references
  * multipart uploads, presigned URLs or other write paths.
@@ -16,6 +17,7 @@ const ALLOWED_COMMANDS: Record<string, string> = {
   HeadBucketCommand: "s3.ts",
   ListObjectsV2Command: "s3.ts",
   PutObjectCommand: "upload.ts",
+  HeadObjectCommand: "overview.ts",
 };
 
 /** Non-command names that may be imported from AWS SDK clients. */
@@ -28,6 +30,7 @@ const ALLOWED_OTHER_IMPORTS = new Set([
   "ListObjectsV2CommandOutput",
   "PutObjectCommandInput",
   "PutObjectCommandOutput",
+  "HeadObjectCommandOutput",
 ]);
 
 const FORBIDDEN =
@@ -56,7 +59,13 @@ function commandsIn(text: string): string[] {
 describe("AWS command allowlist", () => {
   it("finds the source modules", () => {
     expect(SOURCES.map((f) => basename(f)).sort()).toEqual(
-      expect.arrayContaining(["auth.ts", "cli.ts", "s3.ts", "upload.ts"]),
+      expect.arrayContaining([
+        "auth.ts",
+        "cli.ts",
+        "s3.ts",
+        "upload.ts",
+        "overview.ts",
+      ]),
     );
   });
 
@@ -73,6 +82,15 @@ describe("AWS command allowlist", () => {
       }
     }
     expect([...seen].sort()).toEqual(Object.keys(ALLOWED_COMMANDS).sort());
+  });
+
+  it("never allows downloading object content", () => {
+    expect(Object.keys(ALLOWED_COMMANDS)).not.toContain("GetObjectCommand");
+    for (const file of [...SOURCES, ...BUILT]) {
+      expect(readFileSync(file, "utf8"), basename(file)).not.toMatch(
+        /GetObject(Command|Attributes)|SelectObjectContent/,
+      );
+    }
   });
 
   it("imports nothing else from AWS SDK packages", () => {

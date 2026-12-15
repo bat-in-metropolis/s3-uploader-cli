@@ -12,8 +12,8 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 | 0–2   | Environment audit, architecture, TypeScript foundation                   | Done (foundation commit `e731aac`)       |
 | 3     | Configuration, SSO credentials, STS identity verification                | Approved (`c0c266f`)                     |
 | 4     | Read-only S3: bucket owner and Region check, folder navigation, `--dest` | Approved (`2dd4e7a`)                     |
-| 5     | Local file validation, confirmation, conditional upload                  | Implemented; in review, not yet approved |
-| 6     | Object overview, object URL, clipboard                                   | Not started                              |
+| 5     | Local file validation, confirmation, conditional upload                  | Approved (`3113c99`)                     |
+| 6     | Object overview, object URL, clipboard                                   | Implemented; in review, not yet approved |
 | 7     | QA, security review, live integration tests under `live-policy.json`     | Not started                              |
 | 8     | Global installation with a pinned runtime, acceptance                    | Not started                              |
 
@@ -36,6 +36,8 @@ not reconstruct or assume missing Phase 1 details.
 | `src/destination.ts` | `--dest` validation, folder navigation state, object key construction, display escaping                              |
 | `src/local-file.ts`  | Path resolution, file validation, SHA-256, change detection, the open file handle                                    |
 | `src/upload.ts`      | The only write: one conditional PutObject and outcome classification                                                 |
+| `src/overview.ts`    | Object URL, S3 URI and ARN; read-only HeadObject overview of the uploaded object                                     |
+| `src/clipboard.ts`   | Copies the Object URL with `pbcopy` (no shell, text on stdin, timeout)                                               |
 | `src/terminal.ts`    | Default-No confirmation prompt and terminal escaping                                                                 |
 
 External effects (AWS clients, prompts, file access, output) are injected
@@ -60,7 +62,10 @@ fakes. There are no classes beyond error types, and no framework.
 9. Write client (`maxAttempts` 1): HeadBucket again, then check that the
    local file is unchanged.
 10. One PutObject. Report uploaded, rejected or uncertain.
-11. Release the stream, clients and file. Cleanup failures are warnings only.
+11. Only after **uploaded**: one HeadObject with the read client for the
+    object overview, then copy the Object URL to the clipboard (unless
+    `--no-copy`). Failures are warnings; the exit status stays 0.
+12. Release the stream, clients and file. Cleanup failures are warnings only.
 
 ## Authentication
 
@@ -150,6 +155,29 @@ fakes. There are no classes beyond error types, and no framework.
   exists and holds this file before deciding to upload again. The object
   address, size and SHA-256 are printed for that check.
 
+## Object overview, Object URL and clipboard
+
+- **When:** only after a confirmed **uploaded** outcome. Never for a dry run,
+  a rejected, uncertain or cancelled upload, or any failure.
+- **HeadObject:** `ExpectedBucketOwner`, `ChecksumMode: ENABLED`, and the exact
+  object the PUT created: `VersionId` if the PUT returned one, otherwise
+  `If-Match` with the PUT's ETag. Sent with the read client (default retries;
+  read-only), not the pinned write client. Needs `s3:GetObject`. A failure
+  (403, 404, 412, network, 5xx) is a warning and the addresses are still shown.
+- **Shown:** key, S3 URI, Object URL, ARN, Region, size, content type, last
+  modified, ETag, version ID, storage class, encryption algorithm, and whether
+  the stored full-object SHA-256 matches the local file (a mismatch is a
+  warning). Never the KMS key ID or user metadata.
+- **Object URL:** virtual-hosted `https://<bucket>.s3.<region>.<dns-suffix>/<key>`
+  with each key segment percent-encoded per RFC 3986 and `/` kept, matching
+  the request path the SDK serializes (tested offline). Dotted bucket names
+  use path style. China and GovCloud Regions use their partition's domain and
+  ARN partition. The URL identifies the object and grants no access; nothing
+  is presigned and no access setting is changed.
+- **Clipboard:** `pbcopy` on macOS, spawned without a shell or arguments, the
+  URL on stdin without a trailing newline, 3-second timeout. Elsewhere, or on
+  any failure, a note says the URL was not copied. `--no-copy` skips it.
+
 ## Dry run
 
 `--dry-run` runs steps 1–6, prints the summary, sends no PutObject, asks
@@ -206,15 +234,20 @@ succeed. Nothing is ever written to test permissions.
 | 100 MiB file-size limit                                                         | Phase 5        |
 | Built-in content-type table (no dependency)                                     | Phase 5 review |
 | Keep the file handle open; SHA-256 checksum validation by S3                    | Phase 5 review |
+| Write signed with one STS-verified credential snapshot; renewal re-confirms     | Phase 5        |
+| Cleanup failures are warnings and never change the result                       | Phase 5        |
+| Uncertain outcome: verify the exact object before retrying                      | Phase 5        |
+| Dry-run message states PutObject permission was not tested                      | Phase 5        |
 
-### Implemented in response to the Phase 5 review (pending approval)
+### Proposed in Phase 6 (pending approval)
 
-- The write is signed with one STS-verified credential snapshot. Credentials
-  expiring within 5 minutes are refused; a renewal requires confirming again.
-- Cleanup failures are separate warnings and never change the result.
-- The uncertain-outcome message tells the operator to verify the exact object
-  before retrying.
-- The dry-run message states that PutObject permission was not tested.
+- HeadObject is the only new AWS operation; GetObject stays forbidden.
+- Overview and clipboard failures are warnings; the exit status stays 0.
+- The overview pins the uploaded version (`VersionId`, else `If-Match` ETag).
+- The overview uses the read client with default retries.
+- Dotted bucket names get a path-style Object URL.
+- The Object URL (not the S3 URI) is what is copied; `--no-copy` opts out.
+- The Object URL is also shown in the upload summary and the dry run.
 
 ### Unresolved
 
@@ -237,6 +270,10 @@ succeed. Nothing is ever written to test permissions.
   global install binds the pinned runtime.
 - **Live testing:** the live-policy runner design is in `README.md`; it is
   implemented in Phase 7.
+- **Resolving uncertain outcomes:** HeadObject plus the SHA-256 could check an
+  exit-3 outcome automatically. Not built; a proposal for later review.
+- **Clipboard contents:** the copied URL stays on the clipboard after the run;
+  clipboard managers may keep a history of it.
 
 ## Verification
 

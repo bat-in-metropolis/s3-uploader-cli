@@ -4,6 +4,7 @@
  */
 import {
   HeadBucketCommand,
+  HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   type ListObjectsV2CommandInput,
@@ -12,6 +13,7 @@ import {
 import type { Readable } from "node:stream";
 import { vi } from "vitest";
 import type { S3Like } from "../src/s3.ts";
+import type { HeadLike } from "../src/overview.ts";
 import type { PutLike } from "../src/upload.ts";
 import { syntheticConfig } from "./fixtures.ts";
 
@@ -102,7 +104,9 @@ export function fakeS3(handler: FakeS3Handler) {
           ? "ListObjectsV2"
           : command instanceof PutObjectCommand
             ? "PutObject"
-            : "OTHER";
+            : command instanceof HeadObjectCommand
+              ? "HeadObject"
+              : "OTHER";
     const input = (command as { input: Record<string, unknown> }).input;
     const entry = { name, input };
     sent.push(entry);
@@ -111,27 +115,62 @@ export function fakeS3(handler: FakeS3Handler) {
     return result;
   });
   return {
-    client: { send, destroy } as unknown as S3Like & PutLike,
+    client: { send, destroy } as unknown as S3Like & PutLike & HeadLike,
     sent,
     destroy,
   };
 }
 
+/** What the fake bucket remembers about an object it stored. */
+interface StoredFake {
+  readonly size: number;
+  readonly contentType: string;
+  readonly sha256: string;
+  readonly eTag: string;
+}
+
 /**
  * A bucket in the configured Region containing the given keys. PutObject reads
- * the whole body and succeeds unless the key exists (412, like IfNoneMatch).
+ * the whole body, refuses an existing key (412, like IfNoneMatch) and stores
+ * the object; HeadObject answers for stored objects, honouring If-Match.
  */
 export function bucketWith(
   keys: readonly string[],
   pageSize = 1000,
 ): FakeS3Handler {
+  const stored = new Map<string, StoredFake>();
   return async ({ name, input }) => {
     if (name === "PutObject") {
-      await readBody(input);
-      if (keys.includes(String(input["Key"]))) {
+      const body = await readBody(input);
+      const key = String(input["Key"]);
+      if (keys.includes(key) || stored.has(key)) {
         return sdkError("PreconditionFailed", 412);
       }
+      stored.set(key, {
+        size: body.length,
+        contentType: String(input["ContentType"]),
+        sha256: String(input["ChecksumSHA256"]),
+        eTag: '"synthetic-etag"',
+      });
       return { $metadata: { httpStatusCode: 200 }, ETag: '"synthetic-etag"' };
+    }
+    if (name === "HeadObject") {
+      const object = stored.get(String(input["Key"]));
+      if (object === undefined) return sdkError("NotFound", 404);
+      if (input["IfMatch"] !== undefined && input["IfMatch"] !== object.eTag) {
+        return sdkError("PreconditionFailed", 412);
+      }
+      return {
+        $metadata: { httpStatusCode: 200 },
+        ContentLength: object.size,
+        ContentType: object.contentType,
+        LastModified: new Date("2026-12-16T12:00:00.000Z"),
+        ETag: object.eTag,
+        ServerSideEncryption: "AES256",
+        ...(input["ChecksumMode"] === "ENABLED"
+          ? { ChecksumSHA256: object.sha256, ChecksumType: "FULL_OBJECT" }
+          : {}),
+      };
     }
     if (name === "HeadBucket") {
       return {

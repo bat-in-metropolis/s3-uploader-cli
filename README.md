@@ -1,8 +1,8 @@
 # bb-upload
 
-A TypeScript CLI for uploading one local document to Amazon S3. The current release loads machine-local configuration, resolves AWS credentials from an existing IAM Identity Center (SSO) profile, verifies the signed-in account and permission set with STS GetCallerIdentity, verifies the bucket owner and Region with S3 HeadBucket, and lets you choose a destination folder interactively or with `--dest`. It validates the local file, shows a complete upload summary, asks for confirmation (default No), verifies the identity, bucket and file again, and sends one conditional PutObject that can never overwrite an existing object. Object overview, clipboard support, and global installation are planned for subsequent phases.
+A TypeScript CLI for uploading one local document to Amazon S3. The current release loads machine-local configuration, resolves AWS credentials from an existing IAM Identity Center (SSO) profile, verifies the signed-in account and permission set with STS GetCallerIdentity, verifies the bucket owner and Region with S3 HeadBucket, and lets you choose a destination folder interactively or with `--dest`. It validates the local file, shows a complete upload summary, asks for confirmation (default No), verifies the identity, bucket and file again, and sends one conditional PutObject that can never overwrite an existing object. After a successful upload it shows an object overview (read with HeadObject), prints the encoded Object URL and copies it to the macOS clipboard. Global installation is planned for a later phase.
 
-Its only AWS requests are GetCallerIdentity, HeadBucket, ListObjectsV2 and, after explicit confirmation, one PutObject (plus the SSO credential exchange and token refresh that the SDK performs). `test/unit/aws-command-allowlist.test.ts` fails if source or compiled code uses any other AWS command, uses an allowed command outside its module, or references multipart uploads, presigned URLs, ACLs, grants, encryption, storage class, tagging or object lock settings.
+Its only AWS requests are GetCallerIdentity, HeadBucket, ListObjectsV2, after explicit confirmation one PutObject, and after a successful upload one read-only HeadObject (plus the SSO credential exchange and token refresh that the SDK performs). `test/unit/aws-command-allowlist.test.ts` fails if source or compiled code uses any other AWS command, uses an allowed command outside its module, or references object downloads (GetObject), multipart uploads, presigned URLs, ACLs, grants, encryption, storage class, tagging or object lock settings.
 
 ## Run locally
 
@@ -22,6 +22,7 @@ bb-upload ~/Downloads/report.pdf                   # choose the folder with arro
 bb-upload report.pdf --dest legal/pdf/             # use a typed destination instead
 bb-upload report.pdf --dest /                      # the bucket root
 bb-upload report.pdf --dest legal/pdf/ --dry-run   # read-only checks, no upload request
+bb-upload report.pdf --dest legal/pdf/ --no-copy   # upload, but leave the clipboard alone
 ```
 
 | Exit status | Meaning                                                                                                                                                               |
@@ -45,7 +46,7 @@ Use the pinned runtime for each command, for example `nvm exec 26.14.0 pnpm test
 | `pnpm lint`                         | Check ESLint rules                                                         |
 | `pnpm format` / `pnpm format:check` | Apply or verify Prettier formatting                                        |
 
-`src/cli.ts` parses arguments, opens and checks the local file (`src/local-file.ts`), then loads configuration (`src/config.ts`), authenticates (`src/auth.ts`), verifies the bucket and lists folders (`src/s3.ts`), selects the destination and builds the object key (`src/destination.ts`), and uploads (`src/upload.ts`, the only module that writes). `src/terminal.ts` escapes untrusted text before it is printed. `runCli` is asynchronous, never rejects, and returns the exit status. Only the executable entry sets the process exit code. Source files import each other with `.ts` specifiers so `node src/cli.ts` runs directly; `tsc` rewrites them to `.js` (`rewriteRelativeImportExtensions`).
+`src/cli.ts` parses arguments, opens and checks the local file (`src/local-file.ts`), then loads configuration (`src/config.ts`), authenticates (`src/auth.ts`), verifies the bucket and lists folders (`src/s3.ts`), selects the destination and builds the object key (`src/destination.ts`), uploads (`src/upload.ts`, the only module that writes), then reads the object overview and builds its addresses (`src/overview.ts`) and copies the Object URL (`src/clipboard.ts`). `src/terminal.ts` escapes untrusted text before it is printed. `runCli` is asynchronous, never rejects, and returns the exit status. Only the executable entry sets the process exit code. Source files import each other with `.ts` specifiers so `node src/cli.ts` runs directly; `tsc` rewrites them to `.js` (`rewriteRelativeImportExtensions`).
 
 Vitest discovers tests only under `test/`, and none of them contact AWS:
 
@@ -54,6 +55,7 @@ Vitest discovers tests only under `test/`, and none of them contact AWS:
 - `test/unit/auth-sdk.test.ts` runs the pinned AWS SDK against a temporary synthetic home directory and in-process HTTP responses. It pins the error classification to the SDK's real messages and checks that ambient credentials and endpoint overrides are ignored.
 - `test/unit/s3-sdk.test.ts` sends HeadBucket and ListObjectsV2 through the pinned S3 client (real serializer, signer and deserializer) and answers in-process. It checks the signed credentials, endpoint and `x-amz-expected-bucket-owner` header, the Region header on success and error responses, that redirects are not followed, and that one SSO provider signs both STS and S3 requests.
 - `test/unit/upload-sdk.test.ts` sends PutObject through the pinned S3 client offline. It checks the signed `if-none-match: *`, `x-amz-expected-bucket-owner` and `x-amz-checksum-sha256` headers, a fixed `content-length` with no chunked or trailer encoding, no ACL or encryption headers, the exact body bytes, the parsing of real 412, 409, 400 and 403 error responses, and that a failed upload is sent exactly once.
+- `test/unit/overview.test.ts`, `overview-sdk.test.ts` and `clipboard.test.ts` cover the Object URL, S3 URI and ARN, HeadObject (through the pinned SDK offline, including a check that the Object URL equals the request path the SDK serializes for keys with spaces, Unicode, `+`, `%`, `?`, `#` and other reserved characters), and pbcopy through a fake spawn. No test runs the real pbcopy.
 - `test/unit/aws-command-allowlist.test.ts` enforces the AWS command allowlist on `src/` and `dist/`.
 - `test/workflow/cli-entry.test.ts` runs `node src/cli.ts` as a child process with a synthetic environment.
 
@@ -112,7 +114,7 @@ After confirmation, `authorizeWrite` (`src/auth.ts`) resolves the verified provi
 
 Outcomes are reported as one of:
 
-- **Uploaded** (2xx): the object address, ETag and version ID, exit 0.
+- **Uploaded** (2xx): the object overview (next section), exit 0.
 - **Rejected** (exit 1): 412 (an object already exists), 409 (a concurrent conditional write), 400 BadDigest, InvalidDigest or IncompleteBody (the bytes received did not match the checked file), 403, any other 4xx, a Region mismatch, or a credential failure before sending.
 - **Uncertain** (exit 3): a 5xx, a successful status whose response could not be read, or no response at all after the request may have been sent. The object may or may not exist. bb-upload prints the object address, the file size and its SHA-256, and tells you not to retry yet: first check whether that exact key exists and, if it does, whether it holds this file. Decide whether to upload again only after that check. A repeat upload cannot replace a stored object (it would be refused with 412), but it is not a substitute for checking.
 
@@ -124,6 +126,14 @@ The upload stream, both S3 clients and the file handle are released on every pat
 - A process that changes the file and then restores its size and timestamps between the final check and the read can only make the upload fail the checksum; it cannot make different content be stored.
 - Timestamps come from the file system. A file on a network or FUSE file system with unreliable timestamps relies on the checksum alone.
 - macOS has no mandatory file locks, so other processes are not prevented from writing to the file; they are only detected.
+
+## Object overview, Object URL and clipboard
+
+These steps run only after a confirmed **Uploaded** outcome, never for a dry run, a rejected, uncertain or cancelled upload, or any failure. They are read-only and cannot change the exit status: a failure is a warning.
+
+- **Overview.** One HeadObject with `ExpectedBucketOwner` and `ChecksumMode: ENABLED`, sent with the read client (default retries; it is read-only). It names the exact object the PUT created: `VersionId` when the PUT returned one, otherwise `If-Match` with the PUT's ETag, so a later write to the same key is never described as this upload. It shows the key, S3 URI, Object URL, ARN, Region, size, content type, last-modified time, ETag, version ID, storage class, encryption algorithm, and whether the SHA-256 that S3 stored matches the local file. It never shows the KMS key ID or user metadata. HeadObject needs `s3:GetObject`; without it, the overview shows the addresses and the ETag from the PUT and prints a warning. A SHA-256 that differs from the local file is a warning.
+- **Object URL.** `https://<bucket>.s3.<region>.amazonaws.com/<key>`, with every key segment percent-encoded per RFC 3986 (as the AWS SDK encodes request paths) and `/` kept. A bucket name with dots uses path style, `https://s3.<region>.amazonaws.com/<bucket>/<key>`, because a dotted name cannot be an HTTPS host name; the SDK does the same. China and GovCloud Regions use their partition's domain and ARN partition. The URL identifies the object; it does not grant access. bb-upload never presigns URLs or changes access settings. The URL is also shown in the upload summary.
+- **Clipboard.** On macOS the Object URL is copied with `pbcopy`, run without a shell or arguments, with the URL written to its standard input (no trailing newline) and a 3-second timeout. `--no-copy` skips it. Elsewhere, or if pbcopy is missing, fails or times out, a note says the URL was not copied.
 
 ## Known gaps before release
 

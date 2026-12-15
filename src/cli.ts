@@ -46,6 +46,16 @@ import {
   type S3Like,
 } from "./s3.ts";
 import { confirmDefaultNo, escapeForTerminal } from "./terminal.ts";
+import { copyToClipboard, type ClipboardResult } from "./clipboard.ts";
+import {
+  compareChecksum,
+  fetchObjectOverview,
+  objectArn,
+  objectUrl,
+  s3Uri,
+  type HeadLike,
+  type OverviewResult,
+} from "./overview.ts";
 import { uploadObject, type PutLike, type UploadOutcome } from "./upload.ts";
 
 export interface CliDependencies {
@@ -71,7 +81,7 @@ export interface CliDependencies {
     config: AppConfig,
     credentials: CredentialProvider,
     options?: S3ClientOptions,
-  ) => S3Like & PutLike;
+  ) => S3Like & PutLike & HeadLike;
   readonly isInteractive: () => boolean;
   readonly chooseFolder: (
     bucket: string,
@@ -79,6 +89,8 @@ export interface CliDependencies {
   ) => Promise<NavigationAction>;
   /** A yes/no question that defaults to No. */
   readonly confirm: (message: string) => Promise<boolean>;
+  /** Copies text to the clipboard. Called only after a confirmed upload. Never rejects. */
+  readonly copyToClipboard: (text: string) => Promise<ClipboardResult>;
 }
 
 const defaultDependencies: CliDependencies = {
@@ -98,6 +110,7 @@ const defaultDependencies: CliDependencies = {
   isInteractive: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
   chooseFolder: (bucket, view) => promptForAction(bucket, view),
   confirm: (message) => confirmDefaultNo(message),
+  copyToClipboard: (text) => copyToClipboard(text),
 };
 
 export function formatIdentity(
@@ -154,6 +167,7 @@ export function formatSummary(
     `  Status:         ${describePrefixStatus(choice.status)}`,
     `  Object key:     ${escapeForTerminal(key)}`,
     `  Object:         ${displayDestination(config.bucket, key)}`,
+    `  Object URL:     ${objectUrl(config, key)}`,
     "",
   ].join("\n");
 }
@@ -196,6 +210,84 @@ async function confirmUpload(
   );
 }
 
+function clipboardNote(result: ClipboardResult): string {
+  switch (result.status) {
+    case "copied":
+      return "Object URL copied to the clipboard.\n";
+    case "unsupported":
+      return "Object URL not copied: clipboard copying is supported on macOS only.\n";
+    case "unavailable":
+      return "Object URL not copied: pbcopy was not found.\n";
+    case "failed":
+      return `Object URL not copied: pbcopy failed (${escapeForTerminal(result.detail)}).\n`;
+  }
+}
+
+/**
+ * The result of a confirmed upload. Addresses are always shown; stored
+ * metadata comes from HeadObject when it could be read.
+ */
+export function formatOverview(
+  config: AppConfig,
+  key: string,
+  file: Pick<LocalFile, "sha256">,
+  uploaded: { readonly eTag?: string; readonly versionId?: string },
+  overview: OverviewResult,
+): string {
+  const stored = overview.status === "read" ? overview.stored : undefined;
+  const eTag = stored?.eTag ?? uploaded.eTag;
+  const versionId = stored?.versionId ?? uploaded.versionId;
+  const checksum =
+    stored === undefined ? undefined : compareChecksum(stored, file.sha256);
+  const lines = [
+    "Uploaded",
+    "",
+    "Object overview",
+    `  Key:            ${escapeForTerminal(key)}`,
+    `  S3 URI:         ${escapeForTerminal(s3Uri(config.bucket, key))}`,
+    `  Object URL:     ${objectUrl(config, key)}`,
+    `  ARN:            ${escapeForTerminal(objectArn(config, key))}`,
+    `  Region:         ${config.region}`,
+  ];
+  if (stored?.size !== undefined) {
+    lines.push(`  Size:           ${formatSize(stored.size)}`);
+  }
+  if (stored?.contentType !== undefined) {
+    lines.push(`  Type:           ${escapeForTerminal(stored.contentType)}`);
+  }
+  if (stored?.lastModified !== undefined) {
+    lines.push(`  Last modified:  ${stored.lastModified.toISOString()}`);
+  }
+  if (eTag !== undefined) {
+    lines.push(`  ETag:           ${escapeForTerminal(eTag)}`);
+  }
+  if (versionId !== undefined) {
+    lines.push(`  Version ID:     ${escapeForTerminal(versionId)}`);
+  }
+  if (stored?.storageClass !== undefined) {
+    lines.push(`  Storage class:  ${escapeForTerminal(stored.storageClass)}`);
+  }
+  if (stored?.encryption !== undefined) {
+    lines.push(`  Encryption:     ${escapeForTerminal(stored.encryption)}`);
+  }
+  if (checksum !== undefined) {
+    lines.push(
+      `  SHA-256:        ${
+        checksum === "matches"
+          ? "matches the local file"
+          : checksum === "differs"
+            ? "DOES NOT MATCH the local file"
+            : "not reported by S3"
+      }`,
+    );
+  }
+  lines.push(
+    "The Object URL identifies the object; it does not grant access to it.",
+    "",
+  );
+  return lines.join("\n");
+}
+
 /**
  * Exit status: 0 when the file was uploaded, a dry run completed, or for help
  * and version; 1 when nothing was uploaded (refused, rejected, failed or
@@ -222,6 +314,10 @@ export async function runCli(
       "--dry-run",
       "run the read-only checks and show the upload summary, but send no upload request",
     )
+    .option(
+      "--no-copy",
+      "do not copy the Object URL to the clipboard after uploading",
+    )
     .configureOutput({ writeOut: deps.writeOut, writeErr: deps.writeErr })
     .showHelpAfterError()
     .exitOverride();
@@ -235,7 +331,11 @@ export async function runCli(
   }
 
   // Problems that need no AWS call are reported before any AWS work.
-  const options = program.opts<{ dest?: string; dryRun?: boolean }>();
+  const options = program.opts<{
+    dest?: string;
+    dryRun?: boolean;
+    copy?: boolean;
+  }>();
   const dryRun = options.dryRun === true;
   const fileArgument = program.args[0] ?? "";
   let destPrefix: string | undefined;
@@ -266,7 +366,7 @@ export async function runCli(
   try {
     code = await runChecksAndUpload(
       deps,
-      { fileArgument, destPrefix, dryRun },
+      { fileArgument, destPrefix, dryRun, copy: options.copy !== false },
       resources,
     );
   } catch (error) {
@@ -294,6 +394,7 @@ interface UploadRequest {
   readonly fileArgument: string;
   readonly destPrefix: string | undefined;
   readonly dryRun: boolean;
+  readonly copy: boolean;
 }
 
 const OUTCOME_SUMMARY: Record<UploadOutcome["status"], string> = {
@@ -483,21 +584,26 @@ async function runChecksAndUpload(
   resources.outcome = outcome;
   const address = displayDestination(config.bucket, key);
   switch (outcome.status) {
-    case "uploaded":
-      deps.writeOut(
-        [
-          "Uploaded",
-          `  ${address}`,
-          ...(outcome.eTag
-            ? [`  ETag:    ${escapeForTerminal(outcome.eTag)}`]
-            : []),
-          ...(outcome.versionId
-            ? [`  Version: ${escapeForTerminal(outcome.versionId)}`]
-            : []),
-          "",
-        ].join("\n"),
-      );
+    case "uploaded": {
+      // Read-only follow-up with the read client. Neither step can change
+      // the result: failures are warnings and the exit status stays 0.
+      const overview = await fetchObjectOverview(reader, config, key, outcome);
+      deps.writeOut(formatOverview(config, key, file, outcome, overview));
+      if (overview.status === "unavailable") {
+        deps.writeErr(
+          `bb-upload: warning: could not read the object overview: ${overview.reason}. The upload itself succeeded.\n`,
+        );
+      } else if (compareChecksum(overview.stored, file.sha256) === "differs") {
+        deps.writeErr(
+          "bb-upload: warning: the SHA-256 that S3 reports for this object does not match the local file. Check the object before relying on it.\n",
+        );
+      }
+      if (request.copy) {
+        const copied = await deps.copyToClipboard(objectUrl(config, key));
+        deps.writeOut(clipboardNote(copied));
+      }
       break;
+    }
     case "rejected":
       deps.writeErr(`bb-upload: ${outcome.message}\n`);
       break;
