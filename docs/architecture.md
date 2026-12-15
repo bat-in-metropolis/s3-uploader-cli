@@ -162,7 +162,9 @@ fakes. There are no classes beyond error types, and no framework.
 - **HeadObject:** `ExpectedBucketOwner`, `ChecksumMode: ENABLED`, and the exact
   object the PUT created: `VersionId` if the PUT returned one, otherwise
   `If-Match` with the PUT's ETag. Sent with the read client (default retries;
-  read-only), not the pinned write client. Needs `s3:GetObject`. A failure
+  read-only), not the pinned write client. Needs `s3:GetObject` (a request
+  naming a version may also need `s3:GetObjectVersion`). "Uploaded" and the
+  addresses are printed before HeadObject is sent. A failure
   (403, 404, 412, network, 5xx) is a warning and the addresses are still shown.
 - **Shown:** key, S3 URI, Object URL, ARN, Region, size, content type, last
   modified, ETag, version ID, storage class, encryption algorithm, and whether
@@ -244,6 +246,8 @@ succeed. Nothing is ever written to test permissions.
 - HeadObject is the only new AWS operation; GetObject stays forbidden.
 - Overview and clipboard failures are warnings; the exit status stays 0.
 - The overview pins the uploaded version (`VersionId`, else `If-Match` ETag).
+  Alternative for review: `If-Match` only, which needs only `s3:GetObject`
+  but cannot tell versions with identical content apart.
 - The overview uses the read client with default retries.
 - Dotted bucket names get a path-style Object URL.
 - The Object URL (not the S3 URI) is what is copied; `--no-copy` opts out.

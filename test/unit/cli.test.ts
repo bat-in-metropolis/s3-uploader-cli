@@ -1482,13 +1482,16 @@ describe("object overview after a confirmed upload", () => {
         `  Object URL:     ${URL}`,
         `  ARN:            arn:aws:s3:::${syntheticConfig.bucket}/${KEY}`,
         `  Region:         ${syntheticConfig.region}`,
+        '  ETag:           "synthetic-etag"',
+        "",
+        "Stored object (HeadObject)",
         `  Size:           ${CONTENT.length} bytes (${CONTENT.length} B)`,
         "  Type:           application/pdf",
         "  Last modified:  2026-12-16T12:00:00.000Z",
-        '  ETag:           "synthetic-etag"',
         "  Storage class:  STANDARD",
         "  Encryption:     AES256",
         "  SHA-256:        matches the local file",
+        "",
         "The Object URL identifies the object; it does not grant access to it.",
         "Object URL copied to the clipboard.",
         "",
@@ -1506,6 +1509,43 @@ describe("object overview after a confirmed upload", () => {
         IfMatch: '"synthetic-etag"',
       },
     ]);
+  });
+
+  it("reports the upload before the overview request is sent", async () => {
+    const base = bucketWith(KEYS);
+    let stdoutAtHead: string | undefined;
+    const out: string[] = [];
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: { writeOut: (text: string) => void out.push(text) },
+      s3: (command) => {
+        if (command.name === "HeadObject") stdoutAtHead = out.join("");
+        return base(command);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(stdoutAtHead).toContain("Uploaded\n\nObject overview\n");
+    expect(stdoutAtHead).toContain(`  Object URL:     ${URL}\n`);
+    expect(stdoutAtHead).not.toContain("Stored object");
+  });
+
+  it("names a possible version permission when a versioned overview is denied", async () => {
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: async (command) => {
+        if (command.name === "PutObject") {
+          await readBody(command.input);
+          return { $metadata: { httpStatusCode: 200 }, VersionId: "v" };
+        }
+        if (command.name === "HeadObject") return sdkError("Unknown", 403);
+        return base(command);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stderr).toContain(
+      "needs s3:GetObject (and, for a specific version, possibly s3:GetObjectVersion)",
+    );
   });
 
   it("names the uploaded version when the PUT returned one", async () => {

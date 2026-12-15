@@ -151,7 +151,11 @@ export async function fetchObjectOverview(
     const where = status === undefined ? label : `${label}, HTTP ${status}`;
     const reason =
       status === 403
-        ? `access denied (${where}); reading object metadata needs s3:GetObject`
+        ? `access denied (${where}); reading object metadata needs s3:GetObject${
+            uploaded.versionId !== undefined
+              ? " (and, for a specific version, possibly s3:GetObjectVersion)"
+              : ""
+          }`
         : status === 412
           ? `the object at this key has changed since the upload (${where})`
           : status === 404

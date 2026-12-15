@@ -54,7 +54,7 @@ import {
   objectUrl,
   s3Uri,
   type HeadLike,
-  type OverviewResult,
+  type StoredObject,
 } from "./overview.ts";
 import { uploadObject, type PutLike, type UploadOutcome } from "./upload.ts";
 
@@ -224,22 +224,15 @@ function clipboardNote(result: ClipboardResult): string {
 }
 
 /**
- * The result of a confirmed upload. Addresses are always shown; stored
- * metadata comes from HeadObject when it could be read.
+ * Printed as soon as PutObject confirms the upload, before any further
+ * network request, so a stalled overview can never hide the success.
  */
-export function formatOverview(
+export function formatUploaded(
   config: AppConfig,
   key: string,
-  file: Pick<LocalFile, "sha256">,
   uploaded: { readonly eTag?: string; readonly versionId?: string },
-  overview: OverviewResult,
 ): string {
-  const stored = overview.status === "read" ? overview.stored : undefined;
-  const eTag = stored?.eTag ?? uploaded.eTag;
-  const versionId = stored?.versionId ?? uploaded.versionId;
-  const checksum =
-    stored === undefined ? undefined : compareChecksum(stored, file.sha256);
-  const lines = [
+  return [
     "Uploaded",
     "",
     "Object overview",
@@ -248,45 +241,55 @@ export function formatOverview(
     `  Object URL:     ${objectUrl(config, key)}`,
     `  ARN:            ${escapeForTerminal(objectArn(config, key))}`,
     `  Region:         ${config.region}`,
-  ];
-  if (stored?.size !== undefined) {
+    ...(uploaded.eTag !== undefined
+      ? [`  ETag:           ${escapeForTerminal(uploaded.eTag)}`]
+      : []),
+    ...(uploaded.versionId !== undefined
+      ? [`  Version ID:     ${escapeForTerminal(uploaded.versionId)}`]
+      : []),
+    "",
+    "",
+  ].join("\n");
+}
+
+/** The stored object's metadata, as HeadObject reported it. */
+export function formatStored(
+  stored: StoredObject,
+  file: Pick<LocalFile, "sha256">,
+): string {
+  const checksum = compareChecksum(stored, file.sha256);
+  const lines = ["Stored object (HeadObject)"];
+  if (stored.size !== undefined) {
     lines.push(`  Size:           ${formatSize(stored.size)}`);
   }
-  if (stored?.contentType !== undefined) {
+  if (stored.contentType !== undefined) {
     lines.push(`  Type:           ${escapeForTerminal(stored.contentType)}`);
   }
-  if (stored?.lastModified !== undefined) {
+  if (stored.lastModified !== undefined) {
     lines.push(`  Last modified:  ${stored.lastModified.toISOString()}`);
   }
-  if (eTag !== undefined) {
-    lines.push(`  ETag:           ${escapeForTerminal(eTag)}`);
-  }
-  if (versionId !== undefined) {
-    lines.push(`  Version ID:     ${escapeForTerminal(versionId)}`);
-  }
-  if (stored?.storageClass !== undefined) {
+  if (stored.storageClass !== undefined) {
     lines.push(`  Storage class:  ${escapeForTerminal(stored.storageClass)}`);
   }
-  if (stored?.encryption !== undefined) {
+  if (stored.encryption !== undefined) {
     lines.push(`  Encryption:     ${escapeForTerminal(stored.encryption)}`);
   }
-  if (checksum !== undefined) {
-    lines.push(
-      `  SHA-256:        ${
-        checksum === "matches"
-          ? "matches the local file"
-          : checksum === "differs"
-            ? "DOES NOT MATCH the local file"
-            : "not reported by S3"
-      }`,
-    );
-  }
   lines.push(
-    "The Object URL identifies the object; it does not grant access to it.",
+    `  SHA-256:        ${
+      checksum === "matches"
+        ? "matches the local file"
+        : checksum === "differs"
+          ? "DOES NOT MATCH the local file"
+          : "not reported by S3"
+    }`,
+    "",
     "",
   );
   return lines.join("\n");
 }
+
+const URL_NOTE =
+  "The Object URL identifies the object; it does not grant access to it.\n";
 
 /**
  * Exit status: 0 when the file was uploaded, a dry run completed, or for help
@@ -585,10 +588,15 @@ async function runChecksAndUpload(
   const address = displayDestination(config.bucket, key);
   switch (outcome.status) {
     case "uploaded": {
-      // Read-only follow-up with the read client. Neither step can change
-      // the result: failures are warnings and the exit status stays 0.
+      // Report the success first. The follow-up is read-only, uses the read
+      // client, and cannot change the result: failures are warnings and the
+      // exit status stays 0.
+      deps.writeOut(formatUploaded(config, key, outcome));
       const overview = await fetchObjectOverview(reader, config, key, outcome);
-      deps.writeOut(formatOverview(config, key, file, outcome, overview));
+      if (overview.status === "read") {
+        deps.writeOut(formatStored(overview.stored, file));
+      }
+      deps.writeOut(URL_NOTE);
       if (overview.status === "unavailable") {
         deps.writeErr(
           `bb-upload: warning: could not read the object overview: ${overview.reason}. The upload itself succeeded.\n`,
