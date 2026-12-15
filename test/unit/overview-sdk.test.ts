@@ -53,6 +53,8 @@ function offlineReader(
   return { client, requests };
 }
 
+const ETAG_ONLY = { eTag: '"synthetic-etag"' };
+
 const KEYS = [
   "report.pdf",
   "legal/pdf/report.pdf",
@@ -75,7 +77,7 @@ describe("Object URL matches the SDK's request", () => {
     const { client, requests } = offlineReader(syntheticConfig, {
       statusCode: 200,
     });
-    await fetchObjectOverview(client, syntheticConfig, key, {});
+    await fetchObjectOverview(client, syntheticConfig, key, ETAG_ONLY);
     const [request] = requests;
     expect(`https://${request?.hostname}${request?.path}`).toBe(
       objectUrl(syntheticConfig, key),
@@ -87,7 +89,7 @@ describe("Object URL matches the SDK's request", () => {
     async (key) => {
       const config = { ...syntheticConfig, bucket: "example.document.assets" };
       const { client, requests } = offlineReader(config, { statusCode: 200 });
-      await fetchObjectOverview(client, config, key, {});
+      await fetchObjectOverview(client, config, key, ETAG_ONLY);
       const [request] = requests;
       expect(request?.hostname).toBe(`s3.${config.region}.amazonaws.com`);
       expect(`https://${request?.hostname}${request?.path}`).toBe(
@@ -177,7 +179,7 @@ describe("HeadObject request through the pinned SDK", () => {
         client,
         syntheticConfig,
         "k",
-        {},
+        ETAG_ONLY,
       );
       expect(result.status).toBe("unavailable");
       expect(result.status === "unavailable" && result.reason).toContain(

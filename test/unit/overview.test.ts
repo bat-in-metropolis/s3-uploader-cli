@@ -191,10 +191,70 @@ describe("fetchObjectOverview", () => {
     async (error, reason) => {
       const fake = client(() => error);
       await expect(
-        fetchObjectOverview(fake.client, syntheticConfig, "k", {}),
+        fetchObjectOverview(fake.client, syntheticConfig, "k", {
+          eTag: '"etag"',
+        }),
       ).resolves.toEqual({ status: "unavailable", reason });
     },
   );
+
+  it("sends no request when the upload returned neither a version ID nor an ETag", async () => {
+    const fake = client(() => OUTPUT);
+    await expect(
+      fetchObjectOverview(fake.client, syntheticConfig, "k", {}),
+    ).resolves.toEqual({
+      status: "unavailable",
+      reason:
+        "S3 returned neither a version ID nor an ETag for the upload, so no metadata request was sent that could be tied to it",
+    });
+    expect(fake.send).not.toHaveBeenCalled();
+  });
+
+  it("matches the ETag, not the version, when the version ID is null", async () => {
+    const fake = client(() => OUTPUT);
+    await fetchObjectOverview(fake.client, syntheticConfig, "k", {
+      eTag: '"etag"',
+      versionId: "null",
+    });
+    expect(fake.inputs[0]).toMatchObject({ IfMatch: '"etag"' });
+    expect(fake.inputs[0]).not.toHaveProperty("VersionId");
+  });
+
+  it("sends no request for a null version ID without an ETag", async () => {
+    const fake = client(() => OUTPUT);
+    const result = await fetchObjectOverview(
+      fake.client,
+      syntheticConfig,
+      "k",
+      {
+        versionId: "null",
+      },
+    );
+    expect(result.status).toBe("unavailable");
+    expect(fake.send).not.toHaveBeenCalled();
+  });
+
+  it("names s3:GetObjectVersion only when a version was requested", async () => {
+    const denied = () => sdkError("Unknown", 403);
+    const versioned = await fetchObjectOverview(
+      client(denied).client,
+      syntheticConfig,
+      "k",
+      { versionId: "v1", eTag: '"etag"' },
+    );
+    const byETag = await fetchObjectOverview(
+      client(denied).client,
+      syntheticConfig,
+      "k",
+      { versionId: "null", eTag: '"etag"' },
+    );
+    expect(versioned.status === "unavailable" && versioned.reason).toContain(
+      "s3:GetObjectVersion",
+    );
+    expect(byETag.status === "unavailable" && byETag.reason).not.toContain(
+      "s3:GetObjectVersion",
+    );
+  });
 });
 
 describe("compareChecksum", () => {

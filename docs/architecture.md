@@ -7,15 +7,15 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 
 ## Status
 
-| Phase | Scope                                                                    | State                                    |
-| ----- | ------------------------------------------------------------------------ | ---------------------------------------- |
-| 0–2   | Environment audit, architecture, TypeScript foundation                   | Done (foundation commit `e731aac`)       |
-| 3     | Configuration, SSO credentials, STS identity verification                | Approved (`c0c266f`)                     |
-| 4     | Read-only S3: bucket owner and Region check, folder navigation, `--dest` | Approved (`2dd4e7a`)                     |
-| 5     | Local file validation, confirmation, conditional upload                  | Approved (`3113c99`)                     |
-| 6     | Object overview, object URL, clipboard                                   | Implemented; in review, not yet approved |
-| 7     | QA, security review, live integration tests under `live-policy.json`     | Not started                              |
-| 8     | Global installation with a pinned runtime, acceptance                    | Not started                              |
+| Phase | Scope                                                                    | State                                |
+| ----- | ------------------------------------------------------------------------ | ------------------------------------ |
+| 0–2   | Environment audit, architecture, TypeScript foundation                   | Done (foundation commit `e731aac`)   |
+| 3     | Configuration, SSO credentials, STS identity verification                | Approved (`c0c266f`)                 |
+| 4     | Read-only S3: bucket owner and Region check, folder navigation, `--dest` | Approved (`2dd4e7a`)                 |
+| 5     | Local file validation, confirmation, conditional upload                  | Approved (`3113c99`)                 |
+| 6     | Object overview, object URL, clipboard                                   | Approved for controlled live testing |
+| 7     | QA, security review, live integration tests under `live-policy.json`     | Not started                          |
+| 8     | Global installation with a pinned runtime, acceptance                    | Not started                          |
 
 Each phase is approved separately by the project owner after an independent
 review. Work does not start on a phase before that approval.
@@ -160,11 +160,17 @@ fakes. There are no classes beyond error types, and no framework.
 - **When:** only after a confirmed **uploaded** outcome. Never for a dry run,
   a rejected, uncertain or cancelled upload, or any failure.
 - **HeadObject:** `ExpectedBucketOwner`, `ChecksumMode: ENABLED`, and the exact
-  object the PUT created: `VersionId` if the PUT returned one, otherwise
-  `If-Match` with the PUT's ETag. Sent with the read client (default retries;
-  read-only), not the pinned write client. Needs `s3:GetObject` (a request
-  naming a version may also need `s3:GetObjectVersion`). "Uploaded" and the
-  addresses are printed before HeadObject is sent. A failure
+  object the PUT created: `VersionId` if the PUT returned a real version ID,
+  otherwise `If-Match` with the PUT's ETag. A `null` version ID is not an
+  immutable historical version, so it is matched by ETag. ETag matching cannot
+  tell this upload apart from a later identical-content write to the key.
+  With neither a version ID nor an ETag, no HeadObject is sent (no
+  unconditional fallback); a warning is printed and the exit status stays 0.
+  Sent with the read client (default retries; read-only), not the pinned
+  write client. Basic HeadObject access was verified with the AWS CLI;
+  version-specific HeadObject (possibly `s3:GetObjectVersion`) and checksum
+  retrieval are unverified. "Uploaded" and the addresses are printed before
+  HeadObject is sent. A failure
   (403, 404, 412, network, 5xx) is a warning and the addresses are still shown.
 - **Shown:** key, S3 URI, Object URL, ARN, Region, size, content type, last
   modified, ETag, version ID, storage class, encryption algorithm, and whether
@@ -198,11 +204,12 @@ succeed. Nothing is ever written to test permissions.
 
 ## Safety constraints
 
-- **AWS operations:** only GetCallerIdentity, HeadBucket, ListObjectsV2, and
-  PutObject after confirmation. `test/unit/aws-command-allowlist.test.ts`
+- **AWS operations:** only GetCallerIdentity, HeadBucket, ListObjectsV2,
+  PutObject after confirmation, and HeadObject after a confirmed upload. `test/unit/aws-command-allowlist.test.ts`
   enforces this list on `src/` and `dist/`.
 - **Never:**
-  - overwrite, replace or delete objects;
+  - overwrite or replace the current object at a key (enforced by S3 with
+    `If-None-Match: *`; see the versioning limitation), or delete objects;
   - change buckets, IAM, ACLs, encryption, profiles or SSO configuration;
   - create access keys.
 - **Tests stay offline:** routine tests never contact AWS. The real SDK is
@@ -240,18 +247,16 @@ succeed. Nothing is ever written to test permissions.
 | Cleanup failures are warnings and never change the result                       | Phase 5        |
 | Uncertain outcome: verify the exact object before retrying                      | Phase 5        |
 | Dry-run message states PutObject permission was not tested                      | Phase 5        |
+| Overview and clipboard failures are warnings; exit status stays 0               | Phase 6 review |
+| Copy the Object URL by default; keep `--no-copy`                                | Phase 6 review |
+| Path-style Object URL for dotted bucket names                                   | Phase 6 review |
+| Overview by `VersionId` where available, otherwise `If-Match` ETag              | Phase 6 review |
+| Never show KMS key IDs or user metadata                                         | Phase 6 review |
+| Versioning state unknown; accepted for controlled testing with unique keys      | Phase 6 review |
 
-### Proposed in Phase 6 (pending approval)
-
-- HeadObject is the only new AWS operation; GetObject stays forbidden.
-- Overview and clipboard failures are warnings; the exit status stays 0.
-- The overview pins the uploaded version (`VersionId`, else `If-Match` ETag).
-  Alternative for review: `If-Match` only, which needs only `s3:GetObject`
-  but cannot tell versions with identical content apart.
-- The overview uses the read client with default retries.
-- Dotted bucket names get a path-style Object URL.
-- The Object URL (not the S3 URI) is what is copied; `--no-copy` opts out.
-- The Object URL is also shown in the upload summary and the dry run.
+Phase 6 is approved for controlled live testing; final approval follows the
+live acceptance results. HeadObject is the only AWS operation Phase 6 added,
+and GetObject stays forbidden.
 
 ### Unresolved
 
@@ -264,8 +269,9 @@ succeed. Nothing is ever written to test permissions.
   keys. No normalization is applied; whether to warn is open.
 - **Silenced SDK logging:** SDK log output is silenced on both S3 clients.
 - **Versioning-suspended buckets:** a write over a delete marker can replace a
-  noncurrent `null`-version object. Whether to accept this, or to require
-  confirmation that the bucket is not versioning-suspended, is open.
+  noncurrent `null`-version object. The bucket's versioning state is unknown
+  (GetBucketVersioning is denied). Accepted for controlled testing with unique
+  keys; to be revisited before general use.
 - **Failures before sending:** a PutObject that fails before reaching S3 (DNS,
   connection refused) is reported as uncertain (exit 3).
 - **Bucket policies:** a bucket policy that requires an encryption or other

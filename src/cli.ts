@@ -206,7 +206,7 @@ async function confirmUpload(
   const question = destinationQuestion(config, choice);
   if (question !== undefined && !(await deps.confirm(question))) return false;
   return deps.confirm(
-    `Upload to ${displayDestination(config.bucket, key)}? Existing objects are never overwritten.`,
+    `Upload to ${displayDestination(config.bucket, key)}? S3 refuses the upload if an object currently exists at this key.`,
   );
 }
 
@@ -305,7 +305,7 @@ export async function runCli(
   const program = new Command()
     .name("bb-upload")
     .description(
-      "Upload one local file to Amazon S3 after verifying your AWS identity and the bucket. Existing objects are never overwritten.",
+      "Upload one local file to Amazon S3 after verifying your AWS identity and the bucket. The upload is conditional: S3 refuses it if an object currently exists at the key.",
     )
     .version(manifest.version)
     .argument("<file>", "local file to upload (at most 100 MiB)")

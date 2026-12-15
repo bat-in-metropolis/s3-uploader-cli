@@ -236,6 +236,14 @@ describe("CLI workflow", () => {
     expect(result.createS3Client).not.toHaveBeenCalled();
   });
 
+  it("describes the conditional upload without claiming objects are never overwritten", async () => {
+    const result = await invoke(["--help"]);
+    expect(result.stdout.replace(/\s+/g, " ")).toContain(
+      "The upload is conditional: S3 refuses it if an object currently exists at the key.",
+    );
+    expect(result.stdout).not.toMatch(/never overwritten/i);
+  });
+
   it("never prints the STS session name or role suffix from a real verification", async () => {
     const arn = `arn:aws:sts::${syntheticConfig.accountId}:assumed-role/AWSReservedSSO_${syntheticConfig.permissionSet}_0123456789abcdef/person@example.com`;
     const result = await invoke(["file.txt", "--dest", "/"], {
@@ -711,7 +719,7 @@ describe("upload confirmation and write", () => {
     });
     expect(result.code).toBe(0);
     expect(result.questions).toEqual([
-      `Upload to s3://${syntheticConfig.bucket}/legal/pdf/report.pdf? Existing objects are never overwritten.`,
+      `Upload to s3://${syntheticConfig.bucket}/legal/pdf/report.pdf? S3 refuses the upload if an object currently exists at this key.`,
     ]);
     // Read checks, confirmation, then identity and bucket again, the file
     // check, one write, and the read-only overview.
@@ -816,7 +824,7 @@ describe("upload confirmation and write", () => {
       expect(result.questions).toHaveLength(2);
       expect(result.questions[0]).toContain(phrase);
       expect(result.questions[1]).toContain(
-        "Existing objects are never overwritten",
+        "S3 refuses the upload if an object currently exists at this key.",
       );
       expect(result.puts()).toHaveLength(1);
       expect(result.puts()[0]?.input["Key"]).toBe(`${extra[1]}report.pdf`);
@@ -1546,6 +1554,28 @@ describe("object overview after a confirmed upload", () => {
     expect(result.stderr).toContain(
       "needs s3:GetObject (and, for a specific version, possibly s3:GetObjectVersion)",
     );
+  });
+
+  it("keeps a successful upload when S3 returned no version ID or ETag", async () => {
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: async (command) => {
+        if (command.name === "PutObject") {
+          await readBody(command.input);
+          return { $metadata: { httpStatusCode: 200 } };
+        }
+        return base(command);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.heads()).toEqual([]);
+    expect(result.stdout).toContain("Uploaded\n");
+    expect(result.stdout).not.toContain("Stored object");
+    expect(result.stderr).toBe(
+      "bb-upload: warning: could not read the object overview: S3 returned neither a version ID nor an ETag for the upload, so no metadata request was sent that could be tied to it. The upload itself succeeded.\n",
+    );
+    expect(result.copyToClipboard).toHaveBeenCalledWith(URL);
   });
 
   it("names the uploaded version when the PUT returned one", async () => {

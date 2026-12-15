@@ -6,6 +6,25 @@ only pass/fail results, exit codes and status phrases. No account IDs, bucket
 names, profile names, Regions, folder names or session names are recorded
 here.
 
+## Phases 5 and 6: read-only acceptance (2026-12-16)
+
+No upload had been performed with bb-upload at the time of these checks.
+
+| Check                                                                                           | Result                                 |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Phase 5 R1-R4 (no terminal; dry runs to the approved test folder, a new subfolder, interactive) | Pass                                   |
+| Phase 6 P1 (`--help` lists `--no-copy`)                                                         | Pass                                   |
+| Phase 6 P2 (dry run shows the Object URL; no overview; clipboard not used)                      | Pass                                   |
+| SSO authentication and STS identity verification                                                | Pass                                   |
+| Bucket owner and Region verification                                                            | Pass                                   |
+| Node 26.14.0                                                                                    | Verified                               |
+| GetBucketVersioning (AWS CLI and console)                                                       | AccessDenied: versioning state unknown |
+| Basic HeadObject access (AWS CLI)                                                               | Pass                                   |
+
+Only one visible current object exists under the sandbox prefix (an existing
+README). Version-specific HeadObject and checksum retrieval are not yet
+verified.
+
 ## Phase 3: AWS authentication and configuration (2026-12-15)
 
 All checks were read-only (STS GetCallerIdentity, S3 HeadBucket).

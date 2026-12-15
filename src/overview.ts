@@ -100,11 +100,30 @@ export interface UploadedVersion {
 }
 
 /**
- * Reads the uploaded object's metadata with HeadObject. The request names the
- * exact version the PUT created (VersionId), or, without versioning, requires
- * the PUT's ETag (If-Match), so a later write to the same key is never
- * described as this upload. ExpectedBucketOwner is always sent. Never throws:
- * a failure (for example, the role lacks s3:GetObject) is returned as
+ * How HeadObject is tied to this upload, or undefined when it cannot be:
+ * - a real version ID names the exact, immutable version the PUT created;
+ * - otherwise If-Match requires the PUT's ETag on the current object. This
+ *   covers a "null" version ID (unversioned or versioning-suspended bucket),
+ *   which names whatever object holds the null version now, not a fixed
+ *   historical version. ETag matching cannot tell this upload apart from a
+ *   later write of identical content to the same key.
+ * - with neither, a HeadObject would describe whatever object is at the key,
+ *   so no request is sent.
+ */
+function uploadSelector(
+  uploaded: UploadedVersion,
+): { VersionId: string } | { IfMatch: string } | undefined {
+  if (uploaded.versionId !== undefined && uploaded.versionId !== "null") {
+    return { VersionId: uploaded.versionId };
+  }
+  if (uploaded.eTag !== undefined) return { IfMatch: uploaded.eTag };
+  return undefined;
+}
+
+/**
+ * Reads the uploaded object's metadata with HeadObject, tied to this upload
+ * (see uploadSelector). ExpectedBucketOwner is always sent. Never throws: a
+ * failure (for example, missing read permission) is returned as
  * "unavailable" with a safe reason.
  */
 export async function fetchObjectOverview(
@@ -113,17 +132,21 @@ export async function fetchObjectOverview(
   key: string,
   uploaded: UploadedVersion,
 ): Promise<OverviewResult> {
+  const selector = uploadSelector(uploaded);
+  if (selector === undefined) {
+    return {
+      status: "unavailable",
+      reason:
+        "S3 returned neither a version ID nor an ETag for the upload, so no metadata request was sent that could be tied to it",
+    };
+  }
   try {
     const output = await client.send(
       new HeadObjectCommand({
         ...bucketRequestParams(config),
         Key: key,
         ChecksumMode: "ENABLED",
-        ...(uploaded.versionId !== undefined
-          ? { VersionId: uploaded.versionId }
-          : uploaded.eTag !== undefined
-            ? { IfMatch: uploaded.eTag }
-            : {}),
+        ...selector,
       }),
     );
     return {
@@ -152,7 +175,7 @@ export async function fetchObjectOverview(
     const reason =
       status === 403
         ? `access denied (${where}); reading object metadata needs s3:GetObject${
-            uploaded.versionId !== undefined
+            "VersionId" in selector
               ? " (and, for a specific version, possibly s3:GetObjectVersion)"
               : ""
           }`
