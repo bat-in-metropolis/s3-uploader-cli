@@ -24,10 +24,15 @@ interface Captured {
   headers: Record<string, string>;
 }
 
-function offlineReader(
-  config: AppConfig,
-  reply: { statusCode: number; headers?: Record<string, string> },
-) {
+interface Reply {
+  statusCode: number;
+  headers?: Record<string, string>;
+}
+
+function offlineReader(config: AppConfig, replies: Reply | readonly Reply[]) {
+  const list = Array.isArray(replies) ? replies : [replies];
+  const reply = (n: number): Reply =>
+    list[Math.min(n, list.length) - 1] as Reply;
   const client = createS3Client(config, credentials);
   const requests: Captured[] = [];
   client.middlewareStack.add(
@@ -42,8 +47,8 @@ function offlineReader(
       });
       return {
         response: {
-          statusCode: reply.statusCode,
-          headers: reply.headers ?? {},
+          statusCode: reply(requests.length).statusCode,
+          headers: reply(requests.length).headers ?? {},
           body: Readable.from([]),
         },
       } as never;
@@ -187,4 +192,47 @@ describe("HeadObject request through the pinned SDK", () => {
       );
     },
   );
+});
+
+describe("fallback after a denied version request, through the pinned SDK", () => {
+  it("sends one If-Match HEAD without versionId and accepts the matching version", async () => {
+    const { client, requests } = offlineReader(syntheticConfig, [
+      { statusCode: 403 },
+      {
+        statusCode: 200,
+        headers: {
+          "content-length": "42",
+          etag: '"synthetic-etag"',
+          "x-amz-version-id": "synthetic-version",
+          "x-amz-checksum-sha256": "c3ludGhldGlj",
+          "x-amz-checksum-type": "FULL_OBJECT",
+        },
+      },
+    ]);
+    const result = await fetchObjectOverview(
+      client,
+      syntheticConfig,
+      "a/b.pdf",
+      {
+        eTag: '"synthetic-etag"',
+        versionId: "synthetic-version",
+      },
+    );
+    expect(result).toMatchObject({
+      status: "read",
+      stored: { versionId: "synthetic-version", sha256: "c3ludGhldGlj" },
+    });
+    // The default retry strategy does not retry a 403, so exactly two requests.
+    expect(requests.map((r) => r.method)).toEqual(["HEAD", "HEAD"]);
+    expect(requests[0]?.query["versionId"]).toBe("synthetic-version");
+    expect(requests[1]?.query["versionId"]).toBeUndefined();
+    expect(requests[1]?.headers["if-match"]).toBe('"synthetic-etag"');
+    for (const request of requests) {
+      expect(request.headers["x-amz-expected-bucket-owner"]).toBe(
+        syntheticConfig.expectedBucketOwner,
+      );
+      expect(request.headers["x-amz-checksum-mode"]).toBe("ENABLED");
+      expect(request.path).toBe("/a/b.pdf");
+    }
+  });
 });

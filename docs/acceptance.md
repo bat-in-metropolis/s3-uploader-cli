@@ -6,6 +6,30 @@ only pass/fail results, exit codes and status phrases. No account IDs, bucket
 names, profile names, Regions, folder names or session names are recorded
 here.
 
+## Phase 6: first live upload (2026-12-16, commit `ce26047`)
+
+One operator-run upload of a synthetic text file to a new, uniquely named key
+under the approved sandbox prefix. The object was not deleted or modified
+afterwards.
+
+| Check                                                        | Result                                           |
+| ------------------------------------------------------------ | ------------------------------------------------ |
+| Identity, bucket owner and Region verification               | Pass                                             |
+| Upload to a new prefix (conditional PutObject)               | Pass, exit 0                                     |
+| Object confirmed independently in the AWS console            | Pass                                             |
+| Object URL, S3 URI, ARN, ETag and version ID shown           | Correct                                          |
+| HeadObject for the specific version                          | HTTP 403 AccessDenied                            |
+| Ordinary HeadObject, with and without checksum mode          | Pass                                             |
+| HeadObject with `If-Match` (uploaded ETag) and checksum mode | Pass; version ID equals the PutObject version ID |
+| Local SHA-256 compared with S3 `ChecksumSHA256`              | Exact match                                      |
+| Clipboard copy                                               | Reported copied; independent comparison failed   |
+
+The clipboard comparison was run as a separate command after the upload, and
+other commands were copied in between, so the result is inconclusive and not
+treated as a defect. A combined upload-and-compare check is the next step.
+The denied version-specific HeadObject led to a single `If-Match` fallback
+(after `ce26047`); the collision test has not been run yet.
+
 ## Phases 5 and 6: read-only acceptance (2026-12-16)
 
 No upload had been performed with bb-upload at the time of these checks.

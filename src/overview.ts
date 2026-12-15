@@ -120,11 +120,76 @@ function uploadSelector(
   return undefined;
 }
 
+type UploadSelector = { VersionId: string } | { IfMatch: string };
+
+function headObject(
+  client: HeadLike,
+  config: AppConfig,
+  key: string,
+  selector: UploadSelector,
+): Promise<HeadObjectCommandOutput> {
+  return client.send(
+    new HeadObjectCommand({
+      ...bucketRequestParams(config),
+      Key: key,
+      ChecksumMode: "ENABLED",
+      ...selector,
+    }),
+  );
+}
+
+function toStored(output: HeadObjectCommandOutput): StoredObject {
+  return {
+    ...(output.ContentLength !== undefined
+      ? { size: output.ContentLength }
+      : {}),
+    ...(output.ContentType ? { contentType: output.ContentType } : {}),
+    ...(output.LastModified ? { lastModified: output.LastModified } : {}),
+    ...(output.ETag ? { eTag: output.ETag } : {}),
+    ...(output.VersionId ? { versionId: output.VersionId } : {}),
+    // S3 omits the storage class header for STANDARD.
+    storageClass: output.StorageClass ?? "STANDARD",
+    ...(output.ServerSideEncryption
+      ? { encryption: output.ServerSideEncryption }
+      : {}),
+    ...(output.ChecksumSHA256 ? { sha256: output.ChecksumSHA256 } : {}),
+    ...(output.ChecksumType ? { checksumType: output.ChecksumType } : {}),
+  };
+}
+
+function isAccessDenied(error: unknown): boolean {
+  return httpStatus(error) === 403 || safeErrorLabel(error) === "AccessDenied";
+}
+
+function failureReason(error: unknown, byVersion: boolean): string {
+  const status = httpStatus(error);
+  const label = safeErrorLabel(error);
+  const where = status === undefined ? label : `${label}, HTTP ${status}`;
+  return isAccessDenied(error)
+    ? `access denied (${where}); reading object metadata needs s3:GetObject${
+        byVersion
+          ? " (and, for a specific version, possibly s3:GetObjectVersion)"
+          : ""
+      }`
+    : status === 412
+      ? `the object at this key has changed since the upload (${where})`
+      : status === 404
+        ? `the object was not found (${where})`
+        : `the request failed (${where})`;
+}
+
 /**
  * Reads the uploaded object's metadata with HeadObject, tied to this upload
- * (see uploadSelector). ExpectedBucketOwner is always sent. Never throws: a
- * failure (for example, missing read permission) is returned as
- * "unavailable" with a safe reason.
+ * (see uploadSelector). ExpectedBucketOwner and ChecksumMode are always sent.
+ *
+ * A request for a specific version can be denied when the role may read
+ * objects but not object versions. Only then, and only when the upload
+ * returned an ETag, exactly one more request is sent with If-Match on that
+ * ETag. Its metadata is used only if it reports the uploaded version ID;
+ * otherwise it is discarded. There is never an unconditional request, and
+ * other failures are not retried here.
+ *
+ * Never throws: a failure is returned as "unavailable" with a safe reason.
  */
 export async function fetchObjectOverview(
   client: HeadLike,
@@ -140,52 +205,41 @@ export async function fetchObjectOverview(
         "S3 returned neither a version ID nor an ETag for the upload, so no metadata request was sent that could be tied to it",
     };
   }
+  const versionId = "VersionId" in selector ? selector.VersionId : undefined;
   try {
-    const output = await client.send(
-      new HeadObjectCommand({
-        ...bucketRequestParams(config),
-        Key: key,
-        ChecksumMode: "ENABLED",
-        ...selector,
-      }),
-    );
-    return {
-      status: "read",
-      stored: {
-        ...(output.ContentLength !== undefined
-          ? { size: output.ContentLength }
-          : {}),
-        ...(output.ContentType ? { contentType: output.ContentType } : {}),
-        ...(output.LastModified ? { lastModified: output.LastModified } : {}),
-        ...(output.ETag ? { eTag: output.ETag } : {}),
-        ...(output.VersionId ? { versionId: output.VersionId } : {}),
-        // S3 omits the storage class header for STANDARD.
-        storageClass: output.StorageClass ?? "STANDARD",
-        ...(output.ServerSideEncryption
-          ? { encryption: output.ServerSideEncryption }
-          : {}),
-        ...(output.ChecksumSHA256 ? { sha256: output.ChecksumSHA256 } : {}),
-        ...(output.ChecksumType ? { checksumType: output.ChecksumType } : {}),
-      },
-    };
+    const output = await headObject(client, config, key, selector);
+    return { status: "read", stored: toStored(output) };
   } catch (error) {
-    const status = httpStatus(error);
-    const label = safeErrorLabel(error);
-    const where = status === undefined ? label : `${label}, HTTP ${status}`;
-    const reason =
-      status === 403
-        ? `access denied (${where}); reading object metadata needs s3:GetObject${
-            "VersionId" in selector
-              ? " (and, for a specific version, possibly s3:GetObjectVersion)"
-              : ""
-          }`
-        : status === 412
-          ? `the object at this key has changed since the upload (${where})`
-          : status === 404
-            ? `the object was not found (${where})`
-            : `the request failed (${where})`;
-    return { status: "unavailable", reason };
+    if (
+      versionId === undefined ||
+      uploaded.eTag === undefined ||
+      !isAccessDenied(error)
+    ) {
+      return {
+        status: "unavailable",
+        reason: failureReason(error, versionId !== undefined),
+      };
+    }
   }
+
+  // The version-specific request was denied: one request by ETag instead.
+  let output: HeadObjectCommandOutput;
+  try {
+    output = await headObject(client, config, key, { IfMatch: uploaded.eTag });
+  } catch (error) {
+    return {
+      status: "unavailable",
+      reason: `the request for this version was denied (it may need s3:GetObjectVersion), and the request by ETag also failed: ${failureReason(error, false)}`,
+    };
+  }
+  if (output.VersionId !== versionId) {
+    return {
+      status: "unavailable",
+      reason:
+        "the request for this version was denied, and the object matched by ETag reports a missing or different version ID, so its metadata was discarded",
+    };
+  }
+  return { status: "read", stored: toStored(output) };
 }
 
 export type ChecksumCheck = "matches" | "differs" | "not-reported";

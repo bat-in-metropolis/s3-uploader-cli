@@ -1537,6 +1537,47 @@ describe("object overview after a confirmed upload", () => {
     expect(stdoutAtHead).not.toContain("Stored object");
   });
 
+  it("falls back to If-Match once when the version request is denied", async () => {
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: async (command) => {
+        if (command.name === "PutObject") {
+          await readBody(command.input);
+          return {
+            $metadata: { httpStatusCode: 200 },
+            ETag: '"e"',
+            VersionId: "synthetic-version",
+          };
+        }
+        if (command.name === "HeadObject") {
+          if (command.input["VersionId"] !== undefined) {
+            return sdkError("Unknown", 403);
+          }
+          return {
+            $metadata: { httpStatusCode: 200 },
+            ContentLength: CONTENT.length,
+            ETag: '"e"',
+            VersionId: "synthetic-version",
+            ChecksumSHA256: createHash("sha256")
+              .update(CONTENT)
+              .digest("base64"),
+            ChecksumType: "FULL_OBJECT",
+          };
+        }
+        return base(command);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(
+      result.heads().map((c) => c.input["VersionId"] ?? c.input["IfMatch"]),
+    ).toEqual(["synthetic-version", '"e"']);
+    expect(result.stdout).toContain(
+      "  SHA-256:        matches the local file\n",
+    );
+    expect(result.stderr).toBe("");
+  });
+
   it("names a possible version permission when a versioned overview is denied", async () => {
     const base = bucketWith(KEYS);
     const result = await invoke(["report.pdf", "--dest", "legal/"], {

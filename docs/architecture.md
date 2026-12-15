@@ -167,10 +167,14 @@ fakes. There are no classes beyond error types, and no framework.
   With neither a version ID nor an ETag, no HeadObject is sent (no
   unconditional fallback); a warning is printed and the exit status stays 0.
   Sent with the read client (default retries; read-only), not the pinned
-  write client. Basic HeadObject access was verified with the AWS CLI;
-  version-specific HeadObject (possibly `s3:GetObjectVersion`) and checksum
-  retrieval are unverified. "Uploaded" and the addresses are printed before
-  HeadObject is sent. A failure
+  write client. If the version request is denied (403 or AccessDenied) and
+  the PUT returned an ETag, exactly one `If-Match` request follows (same
+  bucket, key, owner and checksum mode); its metadata is used only if it
+  reports exactly the uploaded version ID, otherwise it is discarded with a
+  warning. No unconditional request; no fallback for 412, 404, 5xx or network
+  errors. Live: the configured role is denied version-specific HeadObject and
+  allowed ordinary and `If-Match` HeadObject with checksum mode. "Uploaded"
+  and the addresses are printed before HeadObject is sent. A failure
   (403, 404, 412, network, 5xx) is a warning and the addresses are still shown.
 - **Shown:** key, S3 URI, Object URL, ARN, Region, size, content type, last
   modified, ETag, version ID, storage class, encryption algorithm, and whether
@@ -251,6 +255,7 @@ succeed. Nothing is ever written to test permissions.
 | Copy the Object URL by default; keep `--no-copy`                                | Phase 6 review |
 | Path-style Object URL for dotted bucket names                                   | Phase 6 review |
 | Overview by `VersionId` where available, otherwise `If-Match` ETag              | Phase 6 review |
+| One `If-Match` fallback after a denied version request; version must match      | Phase 6 live   |
 | Never show KMS key IDs or user metadata                                         | Phase 6 review |
 | Versioning state unknown; accepted for controlled testing with unique keys      | Phase 6 review |
 

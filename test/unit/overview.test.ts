@@ -268,3 +268,164 @@ describe("compareChecksum", () => {
     expect(compareChecksum(stored, SHA)).toBe(expected);
   });
 });
+
+describe("fetchObjectOverview fallback after a denied version request", () => {
+  const UPLOADED = { versionId: "v1", eTag: '"etag"' };
+  const STORED = {
+    $metadata: { httpStatusCode: 200 },
+    ContentLength: 42,
+    ETag: '"etag"',
+    VersionId: "v1",
+    ChecksumSHA256: SHA,
+    ChecksumType: "FULL_OBJECT",
+  };
+
+  function scripted(...answers: unknown[]) {
+    const inputs: Record<string, unknown>[] = [];
+    const send = vi.fn(async (command: { input: Record<string, unknown> }) => {
+      inputs.push(command.input);
+      const answer = answers[inputs.length - 1];
+      if (answer === undefined) throw new Error("unexpected extra request");
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    return { client: { send } as unknown as HeadLike, inputs };
+  }
+
+  const BASE = {
+    Bucket: syntheticConfig.bucket,
+    ExpectedBucketOwner: syntheticConfig.expectedBucketOwner,
+    Key: "k",
+    ChecksumMode: "ENABLED",
+  };
+
+  it.each([
+    ["HTTP 403", sdkError("Unknown", 403)],
+    [
+      "an AccessDenied name",
+      Object.assign(new Error("x"), { name: "AccessDenied" }),
+    ],
+  ])(
+    "after %s, sends exactly one If-Match request and uses it when the version matches",
+    async (_label, denied) => {
+      const fake = scripted(denied, STORED);
+      const result = await fetchObjectOverview(
+        fake.client,
+        syntheticConfig,
+        "k",
+        UPLOADED,
+      );
+      expect(fake.inputs).toEqual([
+        { ...BASE, VersionId: "v1" },
+        { ...BASE, IfMatch: '"etag"' },
+      ]);
+      expect(result).toMatchObject({
+        status: "read",
+        stored: { size: 42, versionId: "v1", sha256: SHA },
+      });
+    },
+  );
+
+  it.each([
+    ["a different version ID", { ...STORED, VersionId: "v2" }],
+    ["no version ID", { ...STORED, VersionId: undefined }],
+  ])(
+    "discards the fallback metadata when it reports %s",
+    async (_label, answer) => {
+      const fake = scripted(sdkError("Unknown", 403), answer);
+      const result = await fetchObjectOverview(
+        fake.client,
+        syntheticConfig,
+        "k",
+        UPLOADED,
+      );
+      expect(fake.inputs).toHaveLength(2);
+      expect(result).toEqual({
+        status: "unavailable",
+        reason:
+          "the request for this version was denied, and the object matched by ETag reports a missing or different version ID, so its metadata was discarded",
+      });
+    },
+  );
+
+  it("sends no fallback without an ETag", async () => {
+    const fake = scripted(sdkError("Unknown", 403));
+    const result = await fetchObjectOverview(
+      fake.client,
+      syntheticConfig,
+      "k",
+      { versionId: "v1" },
+    );
+    expect(fake.inputs).toEqual([{ ...BASE, VersionId: "v1" }]);
+    expect(result).toEqual({
+      status: "unavailable",
+      reason:
+        "access denied (Unknown, HTTP 403); reading object metadata needs s3:GetObject (and, for a specific version, possibly s3:GetObjectVersion)",
+    });
+  });
+
+  it.each([
+    [
+      "HTTP 412",
+      sdkError("Unknown", 412),
+      "the object at this key has changed since the upload (Unknown, HTTP 412)",
+    ],
+    [
+      "access denied",
+      sdkError("Unknown", 403),
+      "access denied (Unknown, HTTP 403); reading object metadata needs s3:GetObject",
+    ],
+    [
+      "a network error",
+      Object.assign(new Error("x"), { name: "TimeoutError" }),
+      "the request failed (TimeoutError)",
+    ],
+  ])(
+    "reports a fallback that fails with %s, without a further request",
+    async (_label, error, detail) => {
+      const fake = scripted(sdkError("Unknown", 403), error);
+      const result = await fetchObjectOverview(
+        fake.client,
+        syntheticConfig,
+        "k",
+        UPLOADED,
+      );
+      expect(fake.inputs).toHaveLength(2);
+      expect(result).toEqual({
+        status: "unavailable",
+        reason: `the request for this version was denied (it may need s3:GetObjectVersion), and the request by ETag also failed: ${detail}`,
+      });
+    },
+  );
+
+  it.each([
+    ["HTTP 412", sdkError("Unknown", 412)],
+    ["HTTP 404", sdkError("NotFound", 404)],
+    ["HTTP 500", sdkError("InternalError", 500)],
+    [
+      "a network error",
+      Object.assign(new Error("x"), { name: "TimeoutError" }),
+    ],
+  ])(
+    "sends no fallback after %s on the version request",
+    async (_label, error) => {
+      const fake = scripted(error);
+      const result = await fetchObjectOverview(
+        fake.client,
+        syntheticConfig,
+        "k",
+        UPLOADED,
+      );
+      expect(fake.inputs).toHaveLength(1);
+      expect(result.status).toBe("unavailable");
+    },
+  );
+
+  it("sends no fallback when the ETag request itself was the first request", async () => {
+    const fake = scripted(sdkError("Unknown", 403));
+    await fetchObjectOverview(fake.client, syntheticConfig, "k", {
+      eTag: '"etag"',
+    });
+    expect(fake.inputs).toEqual([{ ...BASE, IfMatch: '"etag"' }]);
+  });
+});
