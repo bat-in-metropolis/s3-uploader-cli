@@ -11,7 +11,12 @@ import {
 } from "../../src/auth.ts";
 import { runCli, type CliDependencies } from "../../src/cli.ts";
 import { ConfigError } from "../../src/config.ts";
-import type { LevelView, NavigationAction } from "../../src/destination.ts";
+import { Separator } from "@inquirer/prompts";
+import {
+  buildChoices,
+  type LevelView,
+  type NavigationAction,
+} from "../../src/destination.ts";
 import { LocalFileError, type LocalFile } from "../../src/local-file.ts";
 import { syntheticConfig } from "../fixtures.ts";
 import {
@@ -498,6 +503,20 @@ describe("CLI interactive navigation", () => {
     expect(result.confirm).not.toHaveBeenCalled();
     expect(result.puts()).toEqual([]);
     expect(result.stdout).not.toContain("\u001b");
+    // What the folder prompt renders for the parent and the unsafe folder:
+    // the name is escaped for display and the disabled reason is shown.
+    const rendered = result.views
+      .slice(1, 3)
+      .flatMap((view) => buildChoices(syntheticConfig.bucket, view))
+      .flatMap((choice) =>
+        choice instanceof Separator
+          ? [choice.separator]
+          : [choice.name, choice.disabled ?? ""],
+      )
+      .join("\n");
+    expect(rendered).toContain("legal/\\u{1b}[2Jhidden/");
+    expect(rendered).toContain("(cannot upload here:");
+    expect(rendered).not.toContain("\u001b");
   });
 });
 
