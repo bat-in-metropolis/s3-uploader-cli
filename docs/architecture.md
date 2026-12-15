@@ -128,9 +128,13 @@ fakes. There are no classes beyond error types, and no framework.
   tagging, object lock or metadata. It never uses multipart.
 - **How the condition works:** `If-None-Match: *` is evaluated atomically by
   S3 against the key's current version. An existing current object gives 412,
-  so nothing is replaced. In a versioned bucket where the current version is a
-  delete marker, the write succeeds and becomes the new current version; older
-  versions are untouched. A concurrent conflicting operation can give 409.
+  so nothing is replaced. If the current version is a delete marker, the write
+  succeeds and becomes the new current version. In a versioning-enabled bucket
+  older versions are kept. In a versioning-suspended bucket the write stores
+  the `null` version and replaces any existing `null` version, so it can
+  permanently replace a noncurrent `null`-version object. bb-upload cannot
+  read the versioning state (GetBucketVersioning is not allowed). A
+  concurrent conflicting operation can give 409.
   There is no separate existence check, and none is relied on.
 - **No retries:** the write client allows one attempt, and the SDK also never
   retries a streamed body.
@@ -222,6 +226,11 @@ succeed. Nothing is ever written to test permissions.
 - **Unicode forms:** NFC and NFD forms of the same file name produce different
   keys. No normalization is applied; whether to warn is open.
 - **Silenced SDK logging:** SDK log output is silenced on both S3 clients.
+- **Versioning-suspended buckets:** a write over a delete marker can replace a
+  noncurrent `null`-version object. Whether to accept this, or to require
+  confirmation that the bucket is not versioning-suspended, is open.
+- **Failures before sending:** a PutObject that fails before reaching S3 (DNS,
+  connection refused) is reported as uncertain (exit 3).
 - **Bucket policies:** a bucket policy that requires an encryption or other
   header would refuse uploads with 403. Adding any such header needs approval.
 - **Runtime binding:** the shebang uses the active Node until the Phase 8

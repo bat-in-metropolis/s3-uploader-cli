@@ -1384,10 +1384,47 @@ describe("cleanup never changes the reported result", () => {
     });
     expect(result.code).toBe(0);
     expect(stderr).toBe(
-      "bb-upload: unexpected error after the upload request (Error).\n",
+      "bb-upload: The upload succeeded, but reporting the result failed (Error).\n",
     );
     expect(result.fileCalls.close).toBe(1);
   });
+});
+
+describe("reporting failures after a definite outcome", () => {
+  it.each([
+    [
+      "a rejection",
+      () => sdkError("PreconditionFailed", 412),
+      1,
+      "S3 refused the upload and nothing was stored, but reporting the result failed (Error).",
+    ],
+    [
+      "an uncertain outcome",
+      () => sdkError("InternalError", 500),
+      3,
+      "The upload outcome is unknown (verify whether the object was stored before retrying), but reporting the result failed (Error).",
+    ],
+  ])(
+    "keeps %s when its report cannot be written",
+    async (_label, put, code, message) => {
+      const lines: string[] = [];
+      let writes = 0;
+      const result = await invoke(["report.pdf", "--dest", "legal/"], {
+        answers: [true],
+        s3: bucketScript({ put }),
+        overrides: {
+          // The outcome report is the run's first stderr write; it fails.
+          writeErr: (text) => {
+            writes += 1;
+            if (writes === 1) throw new Error("EPIPE");
+            lines.push(text);
+          },
+        },
+      });
+      expect(result.code).toBe(code);
+      expect(lines).toEqual([`bb-upload: ${message}\n`]);
+    },
+  );
 });
 
 describe("uncertain upload outcome", () => {

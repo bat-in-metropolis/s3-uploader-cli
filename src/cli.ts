@@ -296,6 +296,13 @@ interface UploadRequest {
   readonly dryRun: boolean;
 }
 
+const OUTCOME_SUMMARY: Record<UploadOutcome["status"], string> = {
+  uploaded: "The upload succeeded",
+  rejected: "S3 refused the upload and nothing was stored",
+  uncertain:
+    "The upload outcome is unknown (verify whether the object was stored before retrying)",
+};
+
 const EXIT_FOR_OUTCOME: Record<UploadOutcome["status"], number> = {
   uploaded: 0,
   rejected: 1,
@@ -311,7 +318,7 @@ function reportFailure(
     // The upload result was already decided; a later failure (such as
     // writing the report) must not turn it into "No file was uploaded".
     deps.writeErr(
-      `bb-upload: unexpected error after the upload request (${safeErrorLabel(error)}).\n`,
+      `bb-upload: ${OUTCOME_SUMMARY[outcome.status]}, but reporting the result failed (${safeErrorLabel(error)}).\n`,
     );
     return EXIT_FOR_OUTCOME[outcome.status];
   }
