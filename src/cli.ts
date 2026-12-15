@@ -42,7 +42,6 @@ export function formatIdentity(
     "Verified AWS identity",
     `  Account:        ${identity.accountId} (${config.accountName})`,
     `  Permission set: ${identity.permissionSet}`,
-    `  Session:        ${identity.sessionName}`,
     `  Profile:        ${config.profile}`,
     "",
   ].join("\n");

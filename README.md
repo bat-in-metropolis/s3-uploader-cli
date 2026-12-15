@@ -60,7 +60,7 @@ After GetCallerIdentity succeeds, bb-upload parses the assumed-role ARN strictly
 - the returned account and the account inside the ARN both equal `accountId`;
 - the role name equals `AWSReservedSSO_<permissionSet>_<suffix>` exactly, where the suffix is 16 lowercase hexadecimal characters. AWS documents the suffix only as unique; this format comes from its published examples. A different format fails closed.
 
-When the SSO session is missing or expired, and only then, bb-upload asks (default No) whether to run `aws sso login --profile <profile>`. It runs the AWS CLI with separate arguments and no shell, then creates a new credential provider and client and verifies once more. Without a terminal it prints the command instead of prompting. Access denial, network failures, profile problems, identity mismatches, and unrecognised errors stop without offering login. Error output shows AWS error names only, never raw messages or credentials.
+When the SSO session is missing or expired, and only then, bb-upload asks (default No) whether to run `aws sso login --profile <profile>`. It runs the AWS CLI with separate arguments and no shell, then creates a new credential provider and client and verifies once more. Without a terminal it prints the command instead of prompting. Access denial, network failures, profile problems, identity mismatches, and unrecognised errors stop without offering login. Error output shows AWS error names only, never raw messages or credentials. A successful check prints only the account, permission set and profile; the STS session name (usually your sign-in name) and the role suffix are checked but neither retained nor printed.
 
 ## Live-test policy design
 

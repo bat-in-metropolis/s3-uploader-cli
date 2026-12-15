@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import manifest from "../../package.json" with { type: "json" };
-import { AuthError, type VerifiedIdentity } from "../../src/auth.ts";
+import {
+  AuthError,
+  verifyIdentity,
+  type VerifiedIdentity,
+} from "../../src/auth.ts";
 import { runCli, type CliDependencies } from "../../src/cli.ts";
 import { ConfigError } from "../../src/config.ts";
 import { syntheticConfig } from "../fixtures.ts";
@@ -8,8 +12,6 @@ import { syntheticConfig } from "../fixtures.ts";
 const IDENTITY: VerifiedIdentity = {
   accountId: syntheticConfig.accountId,
   permissionSet: syntheticConfig.permissionSet,
-  roleName: `AWSReservedSSO_${syntheticConfig.permissionSet}_0123456789abcdef`,
-  sessionName: "user@example.com",
 };
 
 async function invoke(
@@ -85,9 +87,25 @@ describe("CLI workflow", () => {
     expect(result.stdout).toContain(
       `Permission set: ${syntheticConfig.permissionSet}`,
     );
+    expect(result.stdout).toContain(
+      `Profile:        ${syntheticConfig.profile}`,
+    );
+    expect(result.stdout).not.toMatch(/Session|Role|arn:/i);
     expect(result.stderr).toBe(
       "Upload support is not available yet. No file was uploaded.\n",
     );
+  });
+
+  it("never prints the STS session name or role suffix from a real verification", async () => {
+    const arn = `arn:aws:sts::${syntheticConfig.accountId}:assumed-role/AWSReservedSSO_${syntheticConfig.permissionSet}_0123456789abcdef/person@example.com`;
+    const result = await invoke(["file.txt"], {
+      authenticate: async (config) =>
+        verifyIdentity({ account: config.accountId, arn }, config),
+    });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("Verified AWS identity");
+    expect(result.stdout + result.stderr).not.toContain("person@example.com");
+    expect(result.stdout + result.stderr).not.toContain("0123456789abcdef");
   });
 
   it("stops on configuration errors before authenticating", async () => {

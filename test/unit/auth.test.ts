@@ -33,13 +33,35 @@ function providerError(
 }
 
 describe("parseAssumedRoleArn", () => {
-  it("parses an assumed-role ARN", () => {
-    expect(parseAssumedRoleArn(ARN)).toEqual({
+  it("parses an assumed-role ARN without retaining the session name", () => {
+    const parsed = parseAssumedRoleArn(ARN);
+    expect(parsed).toEqual({
       partition: "aws",
       accountId: syntheticConfig.accountId,
       roleName: ROLE,
-      sessionName: "user@example.com",
     });
+    expect(JSON.stringify(parsed)).not.toContain("user@example.com");
+  });
+
+  it.each([
+    [
+      "a one-character session",
+      `arn:aws:sts::111111111111:assumed-role/${ROLE}/u`,
+    ],
+    [
+      "a session with a space",
+      `arn:aws:sts::111111111111:assumed-role/${ROLE}/a b`,
+    ],
+    [
+      "a session with a slash",
+      `arn:aws:sts::111111111111:assumed-role/${ROLE}/a/b`,
+    ],
+    [
+      "a session over 64 characters",
+      `arn:aws:sts::111111111111:assumed-role/${ROLE}/${"a".repeat(65)}`,
+    ],
+  ])("still format-checks the session segment: rejects %s", (_label, arn) => {
+    expect(parseAssumedRoleArn(arn)).toBeUndefined();
   });
 
   it.each([
@@ -144,13 +166,14 @@ describe("isPermissionSetRole", () => {
 });
 
 describe("verifyIdentity", () => {
-  it("returns the verified identity", () => {
-    expect(verifyIdentity(IDENTITY, syntheticConfig)).toEqual({
+  it("returns only the verified account and permission set", () => {
+    const verified = verifyIdentity(IDENTITY, syntheticConfig);
+    expect(verified).toStrictEqual({
       accountId: syntheticConfig.accountId,
       permissionSet: syntheticConfig.permissionSet,
-      roleName: ROLE,
-      sessionName: "user@example.com",
     });
+    expect(JSON.stringify(verified)).not.toContain("user@example.com");
+    expect(JSON.stringify(verified)).not.toContain(SUFFIX);
   });
 
   it("ignores a session name that imitates the expected role", () => {
@@ -362,8 +385,9 @@ describe("authenticate", () => {
 
   it("reuses a valid session without prompting", async () => {
     const { d } = deps([IDENTITY]);
-    await expect(authenticate(syntheticConfig, d)).resolves.toMatchObject({
-      roleName: ROLE,
+    await expect(authenticate(syntheticConfig, d)).resolves.toStrictEqual({
+      accountId: syntheticConfig.accountId,
+      permissionSet: syntheticConfig.permissionSet,
     });
     expect(d.getCallerIdentity).toHaveBeenCalledOnce();
     expect(d.confirmLogin).not.toHaveBeenCalled();

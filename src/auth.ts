@@ -142,36 +142,36 @@ export interface CallerIdentity {
   readonly arn: string;
 }
 
+/** Only what the verification established. Personal session details are not retained. */
 export interface VerifiedIdentity {
   readonly accountId: string;
   readonly permissionSet: string;
-  readonly roleName: string;
-  readonly sessionName: string;
 }
 
 export interface AssumedRoleArn {
   readonly partition: string;
   readonly accountId: string;
   readonly roleName: string;
-  readonly sessionName: string;
 }
 
 // STS reports assumed roles without their IAM path:
 // arn:<partition>:sts::<account>:assumed-role/<role-name>/<session-name>
+// The session name (often the user's sign-in name) is format-checked but not captured.
 const ASSUMED_ROLE_ARN =
-  /^arn:(aws(?:-[a-z]+)*):sts::(\d{12}):assumed-role\/([\w+=,.@-]{1,64})\/([\w+=,.@-]{2,64})$/;
+  /^arn:(aws(?:-[a-z]+)*):sts::(\d{12}):assumed-role\/([\w+=,.@-]{1,64})\/[\w+=,.@-]{2,64}$/;
 
 export function parseAssumedRoleArn(arn: string): AssumedRoleArn | undefined {
   const match = ASSUMED_ROLE_ARN.exec(arn);
   if (!match) return undefined;
-  const [, partition, accountId, roleName, sessionName] = match;
-  if (!partition || !accountId || !roleName || !sessionName) return undefined;
-  return { partition, accountId, roleName, sessionName };
+  const [, partition, accountId, roleName] = match;
+  if (!partition || !accountId || !roleName) return undefined;
+  return { partition, accountId, roleName };
 }
 
 const SSO_ROLE_PREFIX = "AWSReservedSSO_";
 // IAM Identity Center appends a unique suffix. AWS documents no format for it;
-// every documented example is 16 lowercase hexadecimal characters.
+// every documented example is 16 lowercase hexadecimal characters, and the
+// operator confirmed the same shape against the live role (2026-12-15).
 const SSO_ROLE_SUFFIX = /^[0-9a-f]{16}$/;
 
 /**
@@ -214,12 +214,7 @@ export function verifyIdentity(
       "The signed-in role does not belong to the configured permission set. bb-upload stopped.",
     );
   }
-  return {
-    accountId: arn.accountId,
-    permissionSet: config.permissionSet,
-    roleName: arn.roleName,
-    sessionName: arn.sessionName,
-  };
+  return { accountId: arn.accountId, permissionSet: config.permissionSet };
 }
 
 // ---------------------------------------------------------------------------
