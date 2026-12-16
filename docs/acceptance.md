@@ -6,6 +6,33 @@ only pass/fail results, exit codes and status phrases. No account IDs, bucket
 names, profile names, Regions, folder names or session names are recorded
 here.
 
+## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
+
+Read-only: the installed `bb-upload` command was run by the operator in a new
+terminal, from a temporary directory whose name contains spaces, with a
+synthetic temporary file. The check ran twice, once with Node.js 22.11.0
+active and once with Node.js 26.14.0 active. It made only STS, HeadBucket
+and ListObjectsV2 requests; nothing was uploaded.
+
+| Check                                                           | Node 22.11.0 active | Node 26.14.0 active |
+| --------------------------------------------------------------- | ------------------- | ------------------- |
+| `bb-upload` resolves to `~/.local/bin/bb-upload`                | Pass                | Pass                |
+| Runs outside the checkout, paths with spaces                    | Pass                | Pass                |
+| AWS identity and bucket verification                            | Pass                | Pass                |
+| M1: explicit destination (approved sandbox prefix), `--dry-run` | Exit 0              | Exit 0              |
+| M2: interactive folder selection, then Ctrl+C                   | Exit 130            | Exit 130            |
+| "Cancelled with Ctrl+C. No file was uploaded." shown            | Pass                | Pass                |
+| Active shell Node version unchanged afterwards                  | Pass                | Pass                |
+| Local cleanup (`rm` then `rmdir`)                               | Pass                | Pass                |
+
+Offline checks before this (run by the assistant, no AWS requests): install
+from a Node 22 shell; `--version`, `--help`, missing file, folder, empty file,
+invalid `--dest`, unknown option and no-terminal cases with Node 26.14.0,
+22.11.0, 24.23.0 and Homebrew 22.23.1 active, all with the expected exit
+statuses; a dry run with no configuration stopping before AWS; uninstall,
+reinstall and relink. Phase 8 and its five decisions were approved after
+these checks, completing the project.
+
 ## Phase 7: Ctrl+C acceptance and approval (2026-12-16, commit `0cf7982`)
 
 Read-only: an interactive `--dry-run` of a synthetic temporary file, run with

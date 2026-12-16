@@ -15,7 +15,10 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 | 5     | Local file validation, confirmation, conditional upload                  | Approved after live acceptance (`5d33135`) |
 | 6     | Object overview, object URL, clipboard                                   | Approved after live acceptance (`5d33135`) |
 | 7     | Final QA and release readiness                                           | Approved (`0cf7982`)                       |
-| 8     | Global installation with a pinned runtime, acceptance                    | Implemented; in review                     |
+| 8     | Global installation with a pinned runtime, acceptance                    | Approved after acceptance (`eefc44b`)      |
+
+**Project status:** complete. All phases (0–8) are approved; the last was
+Phase 8 on 2026-12-16.
 
 Each phase is approved separately by the project owner after an independent
 review. Work does not start on a phase before that approval.
@@ -281,7 +284,7 @@ exit status stays that of the outcome.
 HeadObject is the only AWS operation Phase 6 added, and GetObject stays
 forbidden.
 
-### Phase 8 decisions (pending approval)
+### Phase 8 decisions (approved)
 
 - Global command = generated launcher in the checkout's ignored
   `.local/bin/`, holding absolute paths to the nvm Node of `.nvmrc` and to
