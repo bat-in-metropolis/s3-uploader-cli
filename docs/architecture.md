@@ -289,8 +289,10 @@ forbidden.
 - Exposed by one symbolic link in `~/.local/bin` (already on PATH); no shell,
   PATH, nvm or pnpm configuration changes; an existing `bb-upload` that the
   script did not create is never replaced.
-- Not `pnpm link --global`/`pnpm add --global`: they need `pnpm setup` (shell
-  configuration) and their shims run the active Node.
+- Not `pnpm link --global`/`pnpm add --global`: the global bin directory needs
+  `pnpm setup` (shell configuration); the default shim runs PATH's `node`; a
+  per-package Node path gives a shim without `exec`; `executionEnv` downloads
+  a pnpm-managed Node instead of the installed 26.14.0.
 - The command runs the checkout's `dist/` in place (no copy); update and
   rebuild are both `pnpm global:install`.
 - A missing pinned Node or `dist/cli.js` exits 127 with instructions.

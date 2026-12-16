@@ -60,7 +60,7 @@ How it works (`scripts/global.sh`):
 
 When another Node version is active, pnpm prints an "Unsupported engine" warning for the outer `pnpm global:install` process. It is expected: installation, build and the command itself use the pinned Node.
 
-`pnpm link --global` and `pnpm add --global` are not used. pnpm's global bin directory is set up by `pnpm setup`, which edits shell configuration, and pnpm's command shims start the first `node` on PATH, so the command would follow the active Node version. Nothing is published to a registry (`"private": true`).
+`pnpm link --global` and `pnpm add --global` are not used. pnpm's global bin directory is not configured here and is set up by `pnpm setup`, which edits shell configuration. pnpm 10.15.1's default command shim runs the first `node` on PATH, so the command would follow the active Node version. Its pinned alternatives do not fit either: a per-package Node path produces a shim that runs Node as a child process (no `exec`), and `executionEnv.nodeVersion` downloads a pnpm-managed Node instead of using the installed Node.js 26.14.0. Nothing is published to a registry (`"private": true`).
 
 ## Development checks
 
