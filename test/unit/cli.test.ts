@@ -10,7 +10,11 @@ import {
   type VerifiedIdentity,
   type WriteAuthorization,
 } from "../../src/auth.ts";
-import { runCli, type CliDependencies } from "../../src/cli.ts";
+import {
+  handleInterrupts,
+  runCli,
+  type CliDependencies,
+} from "../../src/cli.ts";
 import { ConfigError } from "../../src/config.ts";
 import { Separator } from "@inquirer/prompts";
 import {
@@ -2011,5 +2015,22 @@ describe("text returned by S3 after an upload", () => {
     expect(result.stdout).toContain(
       "  Encryption:     AES256\\u{1b}[2J\\u{202e}\n",
     );
+  });
+});
+
+describe("handleInterrupts (real process)", () => {
+  it("handles SIGINT instead of exiting, until removed", () => {
+    const before = process.listenerCount("SIGINT");
+    const handler = vi.fn();
+    const remove = handleInterrupts(handler);
+    try {
+      expect(process.listenerCount("SIGINT")).toBe(before + 1);
+      process.emit("SIGINT");
+      process.emit("SIGINT");
+      expect(handler).toHaveBeenCalledTimes(2);
+    } finally {
+      remove();
+    }
+    expect(process.listenerCount("SIGINT")).toBe(before);
   });
 });

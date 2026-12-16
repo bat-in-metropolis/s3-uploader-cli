@@ -120,13 +120,22 @@ const defaultDependencies: CliDependencies = {
   chooseFolder: (bucket, view) => promptForAction(bucket, view),
   confirm: (message) => confirmDefaultNo(message),
   copyToClipboard: (text) => copyToClipboard(text),
-  onInterrupt: (handler) => {
-    process.on("SIGINT", handler);
-    return () => {
-      process.off("SIGINT", handler);
-    };
-  },
+  onInterrupt: (handler) => handleInterrupts(handler),
 };
+
+/**
+ * Registers a SIGINT handler on the process. While one is registered, Ctrl+C
+ * no longer ends the process. Returns a function that removes it.
+ */
+export function handleInterrupts(
+  handler: () => void,
+  target: Pick<NodeJS.Process, "on" | "off"> = process,
+): () => void {
+  target.on("SIGINT", handler);
+  return () => {
+    target.off("SIGINT", handler);
+  };
+}
 
 export function formatIdentity(
   identity: VerifiedIdentity,
