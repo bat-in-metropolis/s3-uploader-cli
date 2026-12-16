@@ -15,7 +15,7 @@ nvm exec 26.14.0 pnpm build
 nvm exec 26.14.0 pnpm start --version
 ```
 
-`pnpm dev` uses Node's native TypeScript support. `pnpm build` compiles ESM with plain `tsc` and marks the macOS executable `dist/cli.js` runnable. Rebuild after editing source to update `pnpm start`. The package bin name is `bb-upload`. Its current development shebang uses the active Node. The later global install will bind the command to the pinned runtime and verify it from an older-Node project.
+`pnpm dev` uses Node's native TypeScript support. `pnpm build` compiles ESM with plain `tsc` and marks the macOS executable `dist/cli.js` runnable. Rebuild after editing source to update `pnpm start`. The package bin name is `bb-upload`. Run directly, `dist/cli.js` uses the active Node; the global command below always uses the pinned one.
 
 ```sh
 bb-upload ~/Downloads/report.pdf                   # choose the folder with arrow keys and Enter
@@ -34,6 +34,33 @@ bb-upload report.pdf --dest legal/pdf/ --no-copy   # upload, but leave the clipb
 | 130         | Ctrl+C stopped the run before an upload request was sent (in a prompt, during SSO sign-in, or while checks were running). Nothing was uploaded                                                                                                        |
 
 Help and version never load configuration or contact AWS. Folder navigation and the upload confirmation need a terminal. Without one, `--dest` with `--dry-run` still works; anything else exits with 2.
+
+## Install as a global command
+
+Run this once in the checkout, in any shell, whichever Node.js version is active. Afterwards `bb-upload` works in every directory and always runs with Node.js 26.14.0:
+
+```sh
+pnpm global:install
+bb-upload --version
+```
+
+| Task                                          | Command (in the checkout)   |
+| --------------------------------------------- | --------------------------- |
+| Install, or update after `git pull`           | `pnpm global:install`       |
+| Rebuild after editing source                  | `pnpm global:install`       |
+| Link again without rebuilding (after a build) | `sh scripts/global.sh link` |
+| Uninstall                                     | `pnpm global:uninstall`     |
+
+How it works (`scripts/global.sh`):
+
+- It finds the Node.js version in `.nvmrc` under nvm's directory (`$NVM_DIR`, default `~/.nvm`), checks that binary's version and the pnpm version in `packageManager`, then runs `pnpm install --frozen-lockfile` and `pnpm build` with that Node first on PATH for those two commands only.
+- It writes a launcher to `.local/bin/bb-upload` in the checkout. Git ignores it because it holds this machine's absolute paths to that Node binary and to `dist/cli.js`. The launcher replaces itself with Node (`exec`), so there is no wrapper process: arguments, the terminal, standard output and error, exit status and Ctrl+C reach bb-upload unchanged.
+- It links `~/.local/bin/bb-upload` to the launcher. That directory must already be on PATH; set `BB_UPLOAD_BIN_DIR` to use another directory that is. It refuses to replace a `bb-upload` it did not create, and uninstalling removes only the link and launcher it created. It never changes shell configuration, PATH, nvm's default version or pnpm settings.
+- If the pinned Node or `dist/cli.js` is missing, the command exits 127 and says to run `pnpm global:install` again.
+
+When another Node version is active, pnpm prints an "Unsupported engine" warning for the outer `pnpm global:install` process. It is expected: installation, build and the command itself use the pinned Node.
+
+`pnpm link --global` and `pnpm add --global` are not used. pnpm's global bin directory is set up by `pnpm setup`, which edits shell configuration, and pnpm's command shims start the first `node` on PATH, so the command would follow the active Node version. Nothing is published to a registry (`"private": true`).
 
 ## Development checks
 
@@ -59,6 +86,7 @@ Vitest discovers tests only under `test/`, and none of them contact AWS:
 - `test/unit/overview.test.ts`, `overview-sdk.test.ts` and `clipboard.test.ts` cover the Object URL, S3 URI and ARN, HeadObject (through the pinned SDK offline, including a check that the Object URL equals the request path the SDK serializes for keys with spaces, Unicode, `+`, `%`, `?`, `#` and other reserved characters), and pbcopy through a fake spawn. No test runs the real pbcopy.
 - `test/unit/auth-prompt.test.ts` drives the real SSO sign-in question (default No, Ctrl+C).
 - `test/unit/aws-command-allowlist.test.ts` enforces the AWS command allowlist on `src/`, and on `dist/` when it has been built (run the tests after `pnpm build`, as the check order above does).
+- `test/unit/global-install.test.ts` runs `scripts/global.sh` in a temporary checkout, nvm directory and bin directory (paths with spaces and a quote), with a decoy `node` first on PATH. It checks that the launcher execs the pinned Node with arguments and exit status unchanged, that installing again is safe, that an existing `bb-upload` is never replaced, and that uninstalling removes only what it created. With a build present, it also runs the real CLI through the launcher.
 - `test/workflow/cli-entry.test.ts` runs `node src/cli.ts`, and the built `dist/cli.js` when present, as a child process with a synthetic environment.
 
 ## Local configuration
@@ -151,7 +179,8 @@ These steps run only after a confirmed **Uploaded** outcome, never for a dry run
 - **Listing encoding.** Listing does not request `EncodingType=url`, so an object key containing characters that XML 1.0 cannot represent may make a listing fail. The run then stops with an error; nothing is guessed.
 - **Role suffix format.** The Identity Center role suffix (16 lowercase hexadecimal characters) is inferred from AWS's published examples and was confirmed against a real role without revealing it. AWS documents the suffix only as unique; if the format changes, verification fails closed.
 - **SDK logging** is silenced on the S3 clients; bb-upload reports every outcome itself.
-- **Runtime binding.** `dist/cli.js` runs with whatever `node` is first on PATH until the Phase 8 global installation binds the pinned runtime.
+- **Global command.** It runs this checkout's `dist/cli.js` in place. A rebuild changes it at once; a failed build, a branch switch, moving or deleting the checkout, or removing Node.js 26.14.0 from nvm changes or breaks it until `pnpm global:install` is run again. It relies on `~/.local/bin` staying on PATH ahead of any other `bb-upload`.
+- **Ctrl+C outside prompts.** Before the upload request, Ctrl+C outside a prompt stops Node with SIGINT: the shell shows status 130, but no message is printed, and a parent process sees a signal rather than an exit code.
 
 Design decisions, approved and unresolved, are recorded in [docs/architecture.md](docs/architecture.md).
 

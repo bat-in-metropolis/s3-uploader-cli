@@ -24,7 +24,9 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "global:install": "sh scripts/global.sh install",
+    "global:uninstall": "sh scripts/global.sh uninstall"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1190.0",

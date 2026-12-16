@@ -15,7 +15,7 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 | 5     | Local file validation, confirmation, conditional upload                  | Approved after live acceptance (`5d33135`) |
 | 6     | Object overview, object URL, clipboard                                   | Approved after live acceptance (`5d33135`) |
 | 7     | Final QA and release readiness                                           | Approved (`0cf7982`)                       |
-| 8     | Global installation with a pinned runtime, acceptance                    | Not started                                |
+| 8     | Global installation with a pinned runtime, acceptance                    | Implemented; in review                     |
 
 Each phase is approved separately by the project owner after an independent
 review. Work does not start on a phase before that approval.
@@ -39,6 +39,7 @@ not reconstruct or assume missing Phase 1 details.
 | `src/overview.ts`    | Object URL, S3 URI and ARN; read-only HeadObject overview of the uploaded object                                     |
 | `src/clipboard.ts`   | Copies the Object URL with `pbcopy` (no shell, text on stdin, timeout)                                               |
 | `src/terminal.ts`    | Default-No confirmation prompt and terminal escaping                                                                 |
+| `scripts/global.sh`  | Global command: generates the pinned-Node launcher and links it (install, link, uninstall); not part of the CLI      |
 
 External effects (AWS clients, prompts, file access, output) are injected
 through `CliDependencies` and `AuthDependencies`, so tests replace them with
@@ -280,6 +281,20 @@ exit status stays that of the outcome.
 HeadObject is the only AWS operation Phase 6 added, and GetObject stays
 forbidden.
 
+### Phase 8 decisions (pending approval)
+
+- Global command = generated launcher in the checkout's ignored
+  `.local/bin/`, holding absolute paths to the nvm Node of `.nvmrc` and to
+  `dist/cli.js`, ending in `exec` (no wrapper process).
+- Exposed by one symbolic link in `~/.local/bin` (already on PATH); no shell,
+  PATH, nvm or pnpm configuration changes; an existing `bb-upload` that the
+  script did not create is never replaced.
+- Not `pnpm link --global`/`pnpm add --global`: they need `pnpm setup` (shell
+  configuration) and their shims run the active Node.
+- The command runs the checkout's `dist/` in place (no copy); update and
+  rebuild are both `pnpm global:install`.
+- A missing pinned Node or `dist/cli.js` exits 127 with instructions.
+
 ### Unresolved
 
 - **Unusual folder names:** S3 folder names that the typed rules reject (empty
@@ -296,8 +311,6 @@ forbidden.
   connection refused) is reported as uncertain (exit 3).
 - **Bucket policies:** a bucket policy that requires an encryption or other
   header would refuse uploads with 403. Adding any such header needs approval.
-- **Runtime binding:** the shebang uses the active Node until the Phase 8
-  global install binds the pinned runtime.
 - **Resolving uncertain outcomes:** HeadObject plus the SHA-256 could check an
   exit-3 outcome automatically. Not built; a proposal for later review.
 - **Clipboard contents:** the copied URL stays on the clipboard after the run;
