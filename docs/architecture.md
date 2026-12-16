@@ -14,7 +14,7 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 | 4     | Read-only S3: bucket owner and Region check, folder navigation, `--dest` | Approved (`2dd4e7a`)                       |
 | 5     | Local file validation, confirmation, conditional upload                  | Approved after live acceptance (`5d33135`) |
 | 6     | Object overview, object URL, clipboard                                   | Approved after live acceptance (`5d33135`) |
-| 7     | Final QA and release readiness                                           | Implemented; in review                     |
+| 7     | Final QA and release readiness                                           | Approved (`0cf7982`)                       |
 | 8     | Global installation with a pinned runtime, acceptance                    | Not started                                |
 
 Each phase is approved separately by the project owner after an independent
@@ -233,7 +233,7 @@ exit status stays that of the outcome.
 - **Tests stay offline:** routine tests never contact AWS. The real SDK is
   exercised with in-process responses.
 - **Live writes:**
-  - No automated live-upload runner exists (decided in Phase 7; see
+  - No automated live-upload runner exists (approved in Phase 7; see
     README "Live testing"). A live write is run only by the operator, only into
     `dev-sandbox/s3-uploader/`, with a unique synthetic file, after separate
     explicit approval for that write.
@@ -246,45 +246,39 @@ exit status stays that of the outcome.
 
 ### Approved by the project owner
 
-| Decision                                                                        | Approved       |
-| ------------------------------------------------------------------------------- | -------------- |
-| Hand-written configuration validator (no schema library)                        | Phase 3        |
-| Help and version independent of configuration and AWS                           | Phase 3        |
-| Session name not retained or printed                                            | Phase 3        |
-| Bucket Region verified from HeadBucket metadata; GetBucketLocation not required | Phase 4        |
-| Phase sequence 0–8 as listed above                                              | Phase 3 review |
-| Dry run exits 0                                                                 | Phase 5 review |
-| Unknown upload outcome exits 3                                                  | Phase 5 review |
-| Extra confirmation for new or unverified destinations                           | Phase 5 review |
-| Reject final-component symbolic links, allow links in parent folders            | Phase 5 review |
-| 100 MiB file-size limit                                                         | Phase 5        |
-| Built-in content-type table (no dependency)                                     | Phase 5 review |
-| Keep the file handle open; SHA-256 checksum validation by S3                    | Phase 5 review |
-| Write signed with one STS-verified credential snapshot; renewal re-confirms     | Phase 5        |
-| Cleanup failures are warnings and never change the result                       | Phase 5        |
-| Uncertain outcome: verify the exact object before retrying                      | Phase 5        |
-| Dry-run message states PutObject permission was not tested                      | Phase 5        |
-| Overview and clipboard failures are warnings; exit status stays 0               | Phase 6 review |
-| Copy the Object URL by default; keep `--no-copy`                                | Phase 6 review |
-| Path-style Object URL for dotted bucket names                                   | Phase 6 review |
-| Overview by `VersionId` where available, otherwise `If-Match` ETag              | Phase 6 review |
-| One `If-Match` fallback after a denied version request; version must match      | Phase 6 live   |
-| Never show KMS key IDs or user metadata                                         | Phase 6 review |
-| Versioning state unknown; accepted for controlled testing with unique keys      | Phase 6 review |
+| Decision                                                                              | Approved       |
+| ------------------------------------------------------------------------------------- | -------------- |
+| Hand-written configuration validator (no schema library)                              | Phase 3        |
+| Help and version independent of configuration and AWS                                 | Phase 3        |
+| Session name not retained or printed                                                  | Phase 3        |
+| Bucket Region verified from HeadBucket metadata; GetBucketLocation not required       | Phase 4        |
+| Phase sequence 0–8 as listed above                                                    | Phase 3 review |
+| Dry run exits 0                                                                       | Phase 5 review |
+| Unknown upload outcome exits 3                                                        | Phase 5 review |
+| Extra confirmation for new or unverified destinations                                 | Phase 5 review |
+| Reject final-component symbolic links, allow links in parent folders                  | Phase 5 review |
+| 100 MiB file-size limit                                                               | Phase 5        |
+| Built-in content-type table (no dependency)                                           | Phase 5 review |
+| Keep the file handle open; SHA-256 checksum validation by S3                          | Phase 5 review |
+| Write signed with one STS-verified credential snapshot; renewal re-confirms           | Phase 5        |
+| Cleanup failures are warnings and never change the result                             | Phase 5        |
+| Uncertain outcome: verify the exact object before retrying                            | Phase 5        |
+| Dry-run message states PutObject permission was not tested                            | Phase 5        |
+| Overview and clipboard failures are warnings; exit status stays 0                     | Phase 6 review |
+| Copy the Object URL by default; keep `--no-copy`                                      | Phase 6 review |
+| Path-style Object URL for dotted bucket names                                         | Phase 6 review |
+| Overview by `VersionId` where available, otherwise `If-Match` ETag                    | Phase 6 review |
+| One `If-Match` fallback after a denied version request; version must match            | Phase 6 live   |
+| Never show KMS key IDs or user metadata                                               | Phase 6 review |
+| Versioning state unknown; accepted for controlled testing with unique keys            | Phase 6 review |
+| Ctrl+C before an upload request is sent exits 130; No or Cancel still exits 1         | Phase 7        |
+| In-flight PutObject: first Ctrl+C waits, second aborts and reports uncertain (exit 3) | Phase 7        |
+| No automated live runner; operator-run live writes with per-write approval            | Phase 7        |
+| S3 clients: 10 s connection and 60 s idle socket timeouts                             | Phase 7        |
+| `pbcopy` run by absolute path                                                         | Phase 7        |
 
 HeadObject is the only AWS operation Phase 6 added, and GetObject stays
 forbidden.
-
-### Phase 7 decisions (pending approval)
-
-- Ctrl+C before an upload request is sent exits 130; an explicit No or the
-  Cancel menu choice still exits 1.
-- During the in-flight PutObject, the first Ctrl+C waits and the second
-  aborts, reported as uncertain (exit 3).
-- No automated live runner: live acceptance stays operator-run with
-  per-write approval (README "Live testing").
-- S3 clients get 10 s connection and 60 s idle socket timeouts.
-- `pbcopy` is run by absolute path; more invisible characters are escaped.
 
 ### Unresolved
 

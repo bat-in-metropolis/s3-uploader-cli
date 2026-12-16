@@ -14,7 +14,7 @@
 - Verify the expected account and role via STS before writing. Verify the expected bucket owner independently. Use atomic conditional uploads with `IfNoneMatch: "*"`. Display the full destination and require explicit confirmation, defaulting to No.
 - Never overwrite, replace or delete existing objects. Never change AWS infrastructure, IAM, bucket settings, ACLs or encryption defaults. Never execute destructive AWS operations. Treat every prefix as part of the real bucket.
 - Default tests use synthetic inputs and mocked AWS responses. Keep the live runner outside ordinary test discovery. Automated live writes are permitted only inside the separately approved application testing prefix and only with generated harmless files.
-- Enforce the independent machine-local live policy specified in the README for every live write. Block mismatched account, permission set, bucket, owner, prefix, or exact generated key. Never infer the allowlist from the runtime destination or provide a bypass.
+- Any automated live runner must enforce the independent machine-local live policy described in the README. Operator-run live writes follow README 'Live testing', with explicit approval per write. A runner must block mismatched account, permission set, bucket, owner, prefix, or exact generated key, must never infer the allowlist from the runtime destination, and must provide no bypass.
 - Before every development write attempt, state the operation, verified account and role, bucket, exact object key, synthetic file and purpose. Wait for explicit approval. For a collision test, use only the object created specifically for that run. Report exact remaining keys privately to the operator. Never delete test objects automatically.
 
 ## Git and verification

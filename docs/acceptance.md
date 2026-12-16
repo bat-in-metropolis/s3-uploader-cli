@@ -6,6 +6,21 @@ only pass/fail results, exit codes and status phrases. No account IDs, bucket
 names, profile names, Regions, folder names or session names are recorded
 here.
 
+## Phase 7: Ctrl+C acceptance and approval (2026-12-16, commit `0cf7982`)
+
+Read-only: an interactive `--dry-run` of a synthetic temporary file, run with
+the pinned Node binary directly. It made only STS, HeadBucket and
+ListObjectsV2 requests; nothing was uploaded.
+
+| Check                                                                               | Result |
+| ----------------------------------------------------------------------------------- | ------ |
+| Interactive folder selector shown                                                   | Pass   |
+| Ctrl+C at the folder selector prints "Cancelled with Ctrl+C. No file was uploaded." | Pass   |
+| Exit status                                                                         | 130    |
+| Local cleanup of the synthetic file (`rm` then `rmdir`)                             | Pass   |
+
+Phase 7 and its five decisions were approved after this check.
+
 ## Phases 5 and 6: live acceptance and approval (2026-12-16, commit `5d33135`)
 
 One operator-run upload of a new synthetic text file to a new, uniquely named
