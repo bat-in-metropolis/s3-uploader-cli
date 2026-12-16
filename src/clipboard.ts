@@ -3,6 +3,10 @@
  * stdin, never through arguments or a shell. Never throws.
  */
 import { spawn as nodeSpawn } from "node:child_process";
+import { safeErrorLabel } from "./auth.ts";
+
+/** The system pbcopy, by absolute path, so nothing earlier on PATH receives the URL. */
+export const PBCOPY = "/usr/bin/pbcopy";
 
 export type ClipboardResult =
   | { readonly status: "copied" }
@@ -49,12 +53,12 @@ export function copyToClipboard(
     };
     let child: ChildLike;
     try {
-      child = spawn("pbcopy", [], {
+      child = spawn(PBCOPY, [], {
         stdio: ["pipe", "ignore", "ignore"],
         shell: false,
       });
     } catch (error) {
-      finish({ status: "failed", detail: errorName(error) });
+      finish({ status: "failed", detail: safeErrorLabel(error) });
       return;
     }
     timer = setTimeout(() => {
@@ -65,7 +69,7 @@ export function copyToClipboard(
       finish(
         (error as { code?: unknown }).code === "ENOENT"
           ? { status: "unavailable" }
-          : { status: "failed", detail: errorName(error) },
+          : { status: "failed", detail: safeErrorLabel(error) },
       );
     });
     child.once("close", (code, signal) => {
@@ -82,6 +86,7 @@ export function copyToClipboard(
       );
     });
     if (child.stdin === null) {
+      child.kill();
       finish({ status: "failed", detail: "no input stream" });
       return;
     }
@@ -89,11 +94,4 @@ export function copyToClipboard(
     child.stdin.on("error", () => {});
     child.stdin.end(text);
   });
-}
-
-function errorName(error: unknown): string {
-  const name = (error as { name?: unknown } | null)?.name;
-  return typeof name === "string" && /^[A-Za-z]\w{0,63}$/.test(name)
-    ? name
-    : "Error";
 }

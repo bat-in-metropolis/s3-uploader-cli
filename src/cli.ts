@@ -309,7 +309,8 @@ const URL_NOTE =
 /**
  * Exit status: 0 when the file was uploaded, a dry run completed, or for help
  * and version; 1 when nothing was uploaded (refused, rejected, failed, or
- * declined); 2 for invalid arguments or a missing terminal; 3 when the upload
+ * declined); 2 for invalid arguments, an invalid --dest (including one that
+ * makes the key too long for this file name) or a missing terminal; 3 when the upload
  * outcome is uncertain; 130 when Ctrl+C stopped the run before an upload was
  * sent. Never rejects.
  */

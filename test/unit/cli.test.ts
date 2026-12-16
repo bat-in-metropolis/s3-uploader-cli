@@ -220,7 +220,7 @@ describe("CLI arguments", () => {
 });
 
 describe("CLI workflow", () => {
-  it("verifies the identity, prints it, and reports that upload is unavailable", async () => {
+  it("verifies and prints the identity, and uploads nothing when the upload is declined", async () => {
     const result = await invoke([
       "example document.txt",
       "--dest",
@@ -1966,5 +1966,50 @@ describe("Ctrl+C", () => {
     );
     expect(result.heads()).toHaveLength(1);
     expect(result.copyToClipboard).not.toHaveBeenCalled();
+  });
+});
+
+describe("text returned by S3 after an upload", () => {
+  it("is escaped before it reaches the terminal", async () => {
+    const ESC = "\u001b[2J‮";
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      s3: async (command) => {
+        if (command.name === "PutObject") {
+          await readBody(command.input);
+          return {
+            $metadata: { httpStatusCode: 200 },
+            ETag: `"e${ESC}"`,
+            VersionId: `v${ESC}`,
+          };
+        }
+        if (command.name === "HeadObject") {
+          return {
+            $metadata: { httpStatusCode: 200 },
+            ContentType: `text/plain${ESC}`,
+            StorageClass: `STANDARD${ESC}`,
+            ServerSideEncryption: `AES256${ESC}`,
+            VersionId: `v${ESC}`,
+          };
+        }
+        return base(command);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).not.toContain("\u001b");
+    expect(result.stdout).not.toContain("‮");
+    expect(result.stdout).toContain(
+      '  ETag:           "e\\u{1b}[2J\\u{202e}"\n',
+    );
+    expect(result.stdout).toContain(
+      "  Type:           text/plain\\u{1b}[2J\\u{202e}\n",
+    );
+    expect(result.stdout).toContain(
+      "  Storage class:  STANDARD\\u{1b}[2J\\u{202e}\n",
+    );
+    expect(result.stdout).toContain(
+      "  Encryption:     AES256\\u{1b}[2J\\u{202e}\n",
+    );
   });
 });

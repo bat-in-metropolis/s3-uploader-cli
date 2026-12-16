@@ -40,7 +40,8 @@ describe("copyToClipboard", () => {
     await expect(copyToClipboard(url, "darwin", spawn)).resolves.toEqual({
       status: "copied",
     });
-    expect(spawn).toHaveBeenCalledWith("pbcopy", [], {
+    // By absolute path: a pbcopy earlier on PATH never receives the URL.
+    expect(spawn).toHaveBeenCalledWith("/usr/bin/pbcopy", [], {
       stdio: ["pipe", "ignore", "ignore"],
       shell: false,
     });
@@ -125,5 +126,6 @@ describe("copyToClipboard", () => {
       status: "failed",
       detail: "no input stream",
     });
+    expect(child.killed).toBe(true);
   });
 });

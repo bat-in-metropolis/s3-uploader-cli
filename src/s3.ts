@@ -42,12 +42,6 @@ export interface S3Like {
 }
 
 /**
- * Uses the provider that passed STS verification, so S3 requests are signed
- * with the same identity. Region and profile are explicit, configured endpoint
- * overrides are ignored, and region redirects are not followed: a bucket in
- * another Region is reported instead of silently switching.
- */
-/**
  * The SDK writes some diagnostics to console.warn when no logger is set (for
  * example after any failed streaming upload). bb-upload reports every outcome
  * itself, so SDK log output is discarded rather than mixed into the terminal.
@@ -60,11 +54,31 @@ const SILENT_LOGGER = {
   error: () => {},
 };
 
+/**
+ * Idle network timeouts. Without them the pinned SDK waits forever on a
+ * connection that stops answering. They limit inactivity, not total time, so
+ * a slow upload that keeps sending is never cut off. A timeout has no HTTP
+ * response, so during PutObject it is reported as an uncertain outcome.
+ */
+export const CONNECTION_TIMEOUT_MS = 10_000;
+export const SOCKET_IDLE_TIMEOUT_MS = 60_000;
+
 export interface S3ClientOptions {
   /** 1 for the upload client: an upload whose outcome is uncertain is never retried. */
   readonly maxAttempts?: number;
+  /** Overrides the idle timeouts; for tests. */
+  readonly timeoutsMs?: {
+    readonly connection: number;
+    readonly socket: number;
+  };
 }
 
+/**
+ * Uses the provider that passed STS verification, so S3 requests are signed
+ * with the same identity. Region and profile are explicit, configured endpoint
+ * overrides are ignored, and region redirects are not followed: a bucket in
+ * another Region is reported instead of silently switching.
+ */
 export function createS3Client(
   config: Pick<AppConfig, "profile" | "region">,
   credentials: CredentialProvider,
@@ -77,6 +91,11 @@ export function createS3Client(
     ignoreConfiguredEndpointUrls: true,
     followRegionRedirects: false,
     logger: SILENT_LOGGER,
+    requestHandler: {
+      connectionTimeout:
+        options.timeoutsMs?.connection ?? CONNECTION_TIMEOUT_MS,
+      socketTimeout: options.timeoutsMs?.socket ?? SOCKET_IDLE_TIMEOUT_MS,
+    },
     ...(options.maxAttempts === undefined
       ? {}
       : { maxAttempts: options.maxAttempts }),

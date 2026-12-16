@@ -143,6 +143,9 @@ fakes. There are no classes beyond error types, and no framework.
   There is no separate existence check, and none is relied on.
 - **No retries:** the write client allows one attempt, and the SDK also never
   retries a streamed body.
+- **Timeouts:** both S3 clients use a 10 s connection timeout and a 60 s idle
+  socket timeout (inactivity, not total time). A PutObject that times out is
+  uncertain (exit 3). The pinned SDK sets neither by default.
 - **Outcomes:**
 
   | Outcome   | Cases                                                                                             | Exit |
@@ -186,7 +189,7 @@ fakes. There are no classes beyond error types, and no framework.
   use path style. China and GovCloud Regions use their partition's domain and
   ARN partition. The URL identifies the object and grants no access; nothing
   is presigned and no access setting is changed.
-- **Clipboard:** `pbcopy` on macOS, spawned without a shell or arguments, the
+- **Clipboard:** `/usr/bin/pbcopy` on macOS (absolute path), spawned without a shell or arguments, the
   URL on stdin without a trailing newline, 3-second timeout. Elsewhere, or on
   any failure, a note says the URL was not copied. `--no-copy` skips it.
 
@@ -199,13 +202,13 @@ succeed. Nothing is ever written to test permissions.
 
 ## Exit status
 
-| Status | Meaning                                                                                       |
-| ------ | --------------------------------------------------------------------------------------------- |
-| 0      | Uploaded, dry run completed, help, version                                                    |
-| 1      | Nothing was uploaded: refused, rejected, failed, answered No or Cancel chosen                 |
-| 2      | Usage: invalid arguments, invalid `--dest` or object key, no terminal (before file or config) |
-| 3      | Upload outcome unknown                                                                        |
-| 130    | Ctrl+C before an upload request was sent (prompt, SSO sign-in, checks); nothing uploaded      |
+| Status | Meaning                                                                                                                                    |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0      | Uploaded, dry run completed, help, version                                                                                                 |
+| 1      | Nothing was uploaded: refused, rejected, failed, answered No or Cancel chosen                                                              |
+| 2      | Usage: invalid arguments, invalid `--dest` (also too long with this file name), no terminal; before config or AWS. A bad file name exits 1 |
+| 3      | Upload outcome unknown                                                                                                                     |
+| 130    | Ctrl+C before an upload request was sent (prompt, SSO sign-in, checks); nothing uploaded                                                   |
 
 **Ctrl+C.** Prompts and `aws sso login` turn Ctrl+C into `InterruptedError`
 (exit 130). Outside prompts, before the upload, Node's default SIGINT
@@ -221,7 +224,7 @@ exit status stays that of the outcome.
 
 - **AWS operations:** only GetCallerIdentity, HeadBucket, ListObjectsV2,
   PutObject after confirmation, and HeadObject after a confirmed upload. `test/unit/aws-command-allowlist.test.ts`
-  enforces this list on `src/` and `dist/`.
+  enforces this list on `src/`, and on `dist/` when built.
 - **Never:**
   - overwrite or replace the current object at a key (enforced by S3 with
     `If-None-Match: *`; see the versioning limitation), or delete objects;
@@ -230,9 +233,8 @@ exit status stays that of the outcome.
 - **Tests stay offline:** routine tests never contact AWS. The real SDK is
   exercised with in-process responses.
 - **Live writes:**
-  - No automated live-upload runner exists.
-  - `live-policy.json` enforcement is planned for Phase 7.
-  - Until then, a live write is run only by the operator, only into
+  - No automated live-upload runner exists (decided in Phase 7; see
+    README "Live testing"). A live write is run only by the operator, only into
     `dev-sandbox/s3-uploader/`, with a unique synthetic file, after separate
     explicit approval for that write.
   - Test objects are never deleted automatically.
@@ -270,9 +272,19 @@ exit status stays that of the outcome.
 | Never show KMS key IDs or user metadata                                         | Phase 6 review |
 | Versioning state unknown; accepted for controlled testing with unique keys      | Phase 6 review |
 
-Phase 6 is approved for controlled live testing; final approval follows the
-live acceptance results. HeadObject is the only AWS operation Phase 6 added,
-and GetObject stays forbidden.
+HeadObject is the only AWS operation Phase 6 added, and GetObject stays
+forbidden.
+
+### Phase 7 decisions (pending approval)
+
+- Ctrl+C before an upload request is sent exits 130; an explicit No or the
+  Cancel menu choice still exits 1.
+- During the in-flight PutObject, the first Ctrl+C waits and the second
+  aborts, reported as uncertain (exit 3).
+- No automated live runner: live acceptance stays operator-run with
+  per-write approval (README "Live testing").
+- S3 clients get 10 s connection and 60 s idle socket timeouts.
+- `pbcopy` is run by absolute path; more invisible characters are escaped.
 
 ### Unresolved
 
@@ -292,8 +304,6 @@ and GetObject stays forbidden.
   header would refuse uploads with 403. Adding any such header needs approval.
 - **Runtime binding:** the shebang uses the active Node until the Phase 8
   global install binds the pinned runtime.
-- **Live testing:** the live-policy runner design is in `README.md`; it is
-  implemented in Phase 7.
 - **Resolving uncertain outcomes:** HeadObject plus the SHA-256 could check an
   exit-3 outcome automatically. Not built; a proposal for later review.
 - **Clipboard contents:** the copied URL stays on the clipboard after the run;

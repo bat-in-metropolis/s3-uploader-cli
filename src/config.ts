@@ -177,16 +177,18 @@ export async function loadConfig(
   const read = options.read ?? ((p: string) => readFile(p, "utf8"));
 
   let text: string;
+  // The path comes from the environment, so it is escaped for display.
+  const shown = escapeForTerminal(path);
   try {
     text = await read(path);
   } catch (error) {
     if (errorCode(error) === "ENOENT") {
       throw new ConfigError(
-        `Configuration file not found: ${path}\nCreate it from config.example.json with your own values.`,
+        `Configuration file not found: ${shown}\nCreate it from config.example.json with your own values.`,
       );
     }
     throw new ConfigError(
-      `Configuration file could not be read: ${path} (${errorCode(error) ?? "unknown error"}).`,
+      `Configuration file could not be read: ${shown} (${errorCode(error) ?? "unknown error"}).`,
     );
   }
 
@@ -195,14 +197,14 @@ export async function loadConfig(
     parsed = JSON.parse(text);
   } catch {
     // JSON.parse messages can quote file contents, so they are not repeated here.
-    throw new ConfigError(`Configuration file is not valid JSON: ${path}`);
+    throw new ConfigError(`Configuration file is not valid JSON: ${shown}`);
   }
 
   try {
     return { path, config: parseConfig(parsed) };
   } catch (error) {
     if (error instanceof ConfigError) {
-      throw new ConfigError(`${error.message}\nFile: ${path}`);
+      throw new ConfigError(`${error.message}\nFile: ${shown}`);
     }
     throw error;
   }

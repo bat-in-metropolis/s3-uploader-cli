@@ -102,6 +102,8 @@ export interface UploadedVersion {
   readonly versionId?: string;
 }
 
+type UploadSelector = { VersionId: string } | { IfMatch: string };
+
 /**
  * How HeadObject is tied to this upload, or undefined when it cannot be:
  * - a real version ID names the exact, immutable version the PUT created;
@@ -113,17 +115,13 @@ export interface UploadedVersion {
  * - with neither, a HeadObject would describe whatever object is at the key,
  *   so no request is sent.
  */
-function uploadSelector(
-  uploaded: UploadedVersion,
-): { VersionId: string } | { IfMatch: string } | undefined {
+function uploadSelector(uploaded: UploadedVersion): UploadSelector | undefined {
   if (uploaded.versionId !== undefined && uploaded.versionId !== "null") {
     return { VersionId: uploaded.versionId };
   }
   if (uploaded.eTag !== undefined) return { IfMatch: uploaded.eTag };
   return undefined;
 }
-
-type UploadSelector = { VersionId: string } | { IfMatch: string };
 
 function headObject(
   client: HeadLike,

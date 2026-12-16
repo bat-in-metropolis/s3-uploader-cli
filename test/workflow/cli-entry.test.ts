@@ -6,10 +6,13 @@
  */
 import { execFile } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +22,7 @@ import manifest from "../../package.json" with { type: "json" };
 import { syntheticConfig } from "../fixtures.ts";
 
 const ENTRY = resolve(import.meta.dirname, "../../src/cli.ts");
+const BUILT = resolve(import.meta.dirname, "../../dist/cli.js");
 let home: string;
 let report: string;
 
@@ -32,7 +36,11 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-function run(args: string[], extraEnv: Record<string, string> = {}) {
+function run(
+  args: string[],
+  extraEnv: Record<string, string> = {},
+  entry: string = ENTRY,
+) {
   const env: Record<string, string> = {
     PATH: process.env["PATH"] ?? "",
     HOME: home,
@@ -44,7 +52,7 @@ function run(args: string[], extraEnv: Record<string, string> = {}) {
     (done) => {
       const child = execFile(
         process.execPath,
-        [ENTRY, ...args],
+        [entry, ...args],
         { env, cwd: home, timeout: 20_000 },
         (error, stdout, stderr) => {
           const code = error
@@ -64,6 +72,35 @@ function writeAppConfig(dir: string, config: unknown) {
   mkdirSync(join(dir, "bb-upload"), { recursive: true });
   writeFileSync(join(dir, "bb-upload", "config.json"), JSON.stringify(config));
 }
+
+// The built file is what a global install runs. Skipped until `pnpm build`.
+describe.skipIf(!existsSync(BUILT))("built entry point (dist/cli.js)", () => {
+  it("is executable and prints the version and help", async () => {
+    expect(statSync(BUILT).mode & 0o111).not.toBe(0);
+    expect(
+      readFileSync(BUILT, "utf8").startsWith("#!/usr/bin/env node\n"),
+    ).toBe(true);
+    const version = await run(["--version"], {}, BUILT);
+    expect(version).toEqual({
+      code: 0,
+      stdout: `${manifest.version}\n`,
+      stderr: "",
+    });
+    const help = await run(["--help"], {}, BUILT);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("--no-copy");
+  });
+
+  it("stops before any AWS work without configuration", async () => {
+    const result = await run(
+      ["report.pdf", "--dest", "a/", "--dry-run"],
+      {},
+      BUILT,
+    );
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Configuration file not found");
+  });
+});
 
 describe("bb-upload entry point", () => {
   it("prints help with no configuration and junk AWS settings", async () => {

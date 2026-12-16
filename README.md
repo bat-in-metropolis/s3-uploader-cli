@@ -25,13 +25,13 @@ bb-upload report.pdf --dest legal/pdf/ --dry-run   # read-only checks, no upload
 bb-upload report.pdf --dest legal/pdf/ --no-copy   # upload, but leave the clipboard alone
 ```
 
-| Exit status | Meaning                                                                                                                                                                                      |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0           | Uploaded, dry run completed, help or version                                                                                                                                                 |
-| 1           | Nothing was uploaded: a file, configuration, identity, bucket or destination problem, an answer of No or the Cancel menu choice, or a definite rejection by S3 (for example, the key exists) |
-| 2           | Usage error, checked before the file or configuration is read: invalid arguments, an invalid `--dest` or object key, or no terminal                                                          |
-| 3           | The upload outcome is unknown (no response or a server error after the request was sent). Check the key before trying again                                                                  |
-| 130         | Ctrl+C stopped the run before an upload request was sent (in a prompt, during SSO sign-in, or while checks were running). Nothing was uploaded                                               |
+| Exit status | Meaning                                                                                                                                                                                                                                               |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0           | Uploaded, dry run completed, help or version                                                                                                                                                                                                          |
+| 1           | Nothing was uploaded: a file, configuration, identity, bucket or destination problem, an answer of No or the Cancel menu choice, or a definite rejection by S3 (for example, the key exists)                                                          |
+| 2           | Usage error, found before configuration is read or AWS is contacted: invalid arguments, an invalid `--dest` (including a `--dest` that makes the object key too long for this file name), or no terminal. A file name that cannot be uploaded exits 1 |
+| 3           | The upload outcome is unknown (no response or a server error after the request was sent). Check the key before trying again                                                                                                                           |
+| 130         | Ctrl+C stopped the run before an upload request was sent (in a prompt, during SSO sign-in, or while checks were running). Nothing was uploaded                                                                                                        |
 
 Help and version never load configuration or contact AWS. Folder navigation and the upload confirmation need a terminal. Without one, `--dest` with `--dry-run` still works; anything else exits with 2.
 
@@ -57,8 +57,9 @@ Vitest discovers tests only under `test/`, and none of them contact AWS:
 - `test/unit/s3-sdk.test.ts` sends HeadBucket and ListObjectsV2 through the pinned S3 client (real serializer, signer and deserializer) and answers in-process. It checks the signed credentials, endpoint and `x-amz-expected-bucket-owner` header, the Region header on success and error responses, that redirects are not followed, and that one SSO provider signs both STS and S3 requests.
 - `test/unit/upload-sdk.test.ts` sends PutObject through the pinned S3 client offline. It checks the signed `if-none-match: *`, `x-amz-expected-bucket-owner` and `x-amz-checksum-sha256` headers, a fixed `content-length` with no chunked or trailer encoding, no ACL or encryption headers, the exact body bytes, the parsing of real 412, 409, 400 and 403 error responses, and that a failed upload is sent exactly once.
 - `test/unit/overview.test.ts`, `overview-sdk.test.ts` and `clipboard.test.ts` cover the Object URL, S3 URI and ARN, HeadObject (through the pinned SDK offline, including a check that the Object URL equals the request path the SDK serializes for keys with spaces, Unicode, `+`, `%`, `?`, `#` and other reserved characters), and pbcopy through a fake spawn. No test runs the real pbcopy.
-- `test/unit/aws-command-allowlist.test.ts` enforces the AWS command allowlist on `src/` and `dist/`.
-- `test/workflow/cli-entry.test.ts` runs `node src/cli.ts` as a child process with a synthetic environment.
+- `test/unit/auth-prompt.test.ts` drives the real SSO sign-in question (default No, Ctrl+C).
+- `test/unit/aws-command-allowlist.test.ts` enforces the AWS command allowlist on `src/`, and on `dist/` when it has been built (run the tests after `pnpm build`, as the check order above does).
+- `test/workflow/cli-entry.test.ts` runs `node src/cli.ts`, and the built `dist/cli.js` when present, as a child process with a synthetic environment.
 
 ## Local configuration
 
@@ -136,30 +137,39 @@ These steps run only after a confirmed **Uploaded** outcome, never for a dry run
 
 - **Overview.** One HeadObject with `ExpectedBucketOwner` and `ChecksumMode: ENABLED`, sent with the read client (default retries; it is read-only). It is tied to the object the PUT created: `VersionId` when the PUT returned a real version ID, otherwise `If-Match` with the PUT's ETag. A version ID of `null` (unversioned or versioning-suspended bucket) is not an immutable historical version: it names whatever object holds the null version now, so it is matched by ETag instead. ETag matching cannot tell this upload apart from a later write of identical content to the same key. If the PUT returned neither a version ID nor an ETag, no HeadObject is sent (it could describe a different object), a warning is printed, and the upload still succeeds with exit 0. It shows the key, S3 URI, Object URL, ARN, Region, size, content type, last-modified time, ETag, version ID, storage class, encryption algorithm, and whether the SHA-256 that S3 stored matches the local file. It never shows the KMS key ID or user metadata. "Uploaded", the addresses and the PUT's ETag and version ID are printed before HeadObject is sent, so a slow or stalled overview never hides the result. If the request for a specific version is denied (HTTP 403 or AccessDenied) and the PUT returned an ETag, exactly one more HeadObject is sent with `If-Match` on that ETag, with the same bucket, key, `ExpectedBucketOwner` and `ChecksumMode`. Its metadata is shown only if it reports exactly the version ID the PUT returned; a missing or different version ID discards it with a warning. There is never an unconditional HeadObject, and other failures (412, 404, 5xx, network) get no fallback. Live testing showed that the configured role is denied HeadObject for a specific version but allowed ordinary and `If-Match` HeadObject with `ChecksumMode`, so on that bucket the overview comes from the fallback. AWS documents "the relevant read object (or version) permission", so a request naming a version may need `s3:GetObjectVersion`. Without permission, the stored-object lines are left out and a warning is printed. A HEAD error carries no error code, so a 403 can also mean the object is missing and the role lacks `s3:ListBucket`. A SHA-256 that differs from the local file is a warning.
 - **Object URL.** `https://<bucket>.s3.<region>.amazonaws.com/<key>`, with every key segment percent-encoded per RFC 3986 (as the AWS SDK encodes request paths) and `/` kept. A bucket name with dots uses path style, `https://s3.<region>.amazonaws.com/<bucket>/<key>`, because a dotted name cannot be an HTTPS host name; the SDK does the same. China and GovCloud Regions use their partition's domain and ARN partition. The URL identifies the object; it does not grant access. bb-upload never presigns URLs or changes access settings. The URL is also shown in the upload summary.
-- **Clipboard.** On macOS the Object URL is copied with `pbcopy`, run without a shell or arguments, with the URL written to its standard input (no trailing newline) and a 3-second timeout. `--no-copy` skips it. Elsewhere, or if pbcopy is missing, fails or times out, a note says the URL was not copied.
+- **Clipboard.** On macOS the Object URL is copied with `/usr/bin/pbcopy` (by absolute path), run without a shell or arguments, with the URL written to its standard input (no trailing newline) and a 3-second timeout. `--no-copy` skips it. Elsewhere, or if pbcopy is missing, fails or times out, a note says the URL was not copied.
 
-## Known gaps before release
+## Known limitations
 
-- S3 folder names that typed `--dest` rules reject (empty segments, `.` or `..`, leading or trailing whitespace, `\`, control or formatting characters) can be browsed but not chosen as an upload destination. Whether to support such folders is tracked as an open decision.
-- The upload is signed with the STS-verified snapshot, but S3 checks those credentials when the request arrives. If they are revoked, or expire during a very long transfer despite the 5-minute margin, S3 refuses the write. Read-only requests before the confirmation use the refreshing provider; the identity they act as is the verified profile and role.
-- `If-None-Match: *` protects only the key's current object. In a versioning-suspended bucket, a key whose current version is a delete marker can be written, and that write can replace a noncurrent `null`-version object (see above). The configured bucket's versioning state is unknown (GetBucketVersioning is denied); this is accepted for controlled testing with unique keys.
-- A PutObject that fails before reaching S3 (for example a DNS or connection-refused error) is still reported as uncertain (exit 3), because the client cannot always tell whether any bytes were sent.
-- The live-test runner and `live-policy.json` enforcement are not implemented yet (Phase 7). No automated live-upload runner exists. Until then, a development upload is run only by the operator, only into the approved `dev-sandbox/s3-uploader/` prefix, and only after explicit approval for that write.
+- **Bucket versioning is unknown.** `If-None-Match: *` protects only the key's current object. If the current version is a delete marker, the write succeeds; in a versioning-suspended bucket it can then replace a noncurrent `null`-version object. GetBucketVersioning is denied to the configured role, so the state is unknown. This is accepted for use with unique keys.
+- **Unusual S3 folder names.** Folder names that the typed `--dest` rules reject (empty segments, `.` or `..`, leading or trailing whitespace, `\`, control or formatting characters) can be browsed but not chosen as a destination.
+- **Unicode file names.** The key uses the file name exactly as the file system returns it. The NFC and NFD forms of the same visible name (for example an accented letter typed differently) produce different S3 keys; no normalization is applied and no warning is shown.
+- **Clipboard persistence.** The copied Object URL stays on the clipboard after bb-upload exits, and clipboard managers may keep a history of it. Use `--no-copy` to skip copying. The URL grants no access by itself.
+- **Credentials at the write.** The upload is signed with the STS-verified snapshot, but S3 checks those credentials when the request arrives. If they are revoked, or expire during a very long transfer despite the 5-minute margin, S3 refuses the write.
+- **Unsent uploads reported as unknown.** A PutObject that fails before reaching S3 (for example a DNS or connection-refused error) is reported as uncertain (exit 3), because the client cannot always tell whether any bytes were sent.
+- **Network timeouts.** S3 requests give up after 10 seconds without a connection or 60 seconds without any network activity. During PutObject that is an uncertain outcome (exit 3); during the overview it is a warning.
+- **Listing encoding.** Listing does not request `EncodingType=url`, so an object key containing characters that XML 1.0 cannot represent may make a listing fail. The run then stops with an error; nothing is guessed.
+- **Role suffix format.** The Identity Center role suffix (16 lowercase hexadecimal characters) is inferred from AWS's published examples and was confirmed against a real role without revealing it. AWS documents the suffix only as unique; if the format changes, verification fails closed.
+- **SDK logging** is silenced on the S3 clients; bb-upload reports every outcome itself.
+- **Runtime binding.** `dist/cli.js` runs with whatever `node` is first on PATH until the Phase 8 global installation binds the pinned runtime.
 
 Design decisions, approved and unresolved, are recorded in [docs/architecture.md](docs/architecture.md).
-
-- Listing does not request `EncodingType=url`, so an object key containing characters that XML 1.0 cannot represent may make a listing fail. The run then stops with an error; nothing is guessed.
-- The Identity Center role suffix format (16 lowercase hexadecimal characters) is inferred from AWS's published examples and was confirmed once against a real role on 2026-12-15 without revealing it. AWS documents the suffix only as unique; if the format changes, verification fails closed.
 
 ## Acceptance record
 
 Sanitized results of operator-run live checks are kept in [docs/acceptance.md](docs/acceptance.md).
 
-## Live-test policy design
+## Live testing
 
-The future live runner will require a separate, user-maintained `live-policy.json` in the same machine-local config directory. Its required fields are `accountId`, `permissionSet`, `bucket`, `expectedBucketOwner`, and the approved literal `prefix` ending in a slash. Provision it from independently approved values. Copying the runtime config automatically would let one configuration mistake change both the destination and its guard.
+There is no automated live test runner, and routine tests never contact AWS. Live acceptance is run by the operator, in their own terminal, with the normal CLI:
 
-The runner must fail closed when the policy is missing, invalid, or inconsistent with the verified identity, bucket owner, or proposed request. Construct the exact key from the approved prefix and one generated synthetic basename. Recheck equality at the write boundary. Before each write attempt, show the operation, identity, bucket, exact key, synthetic local file and purpose, and wait for explicit approval. Restrict a collision test to the key created successfully by that run. Report retained keys for coordinated cleanup. Ordinary CLI usage has its own destination selection and confirmation.
+1. Before each write, the operation, the verified account and permission set (by reference to the local configuration, never printed in shared material), the bucket, the exact object key, the synthetic file and the purpose are stated, and the operator approves that write explicitly.
+2. Writes go only under the approved sandbox prefix (`dev-sandbox/s3-uploader/`), to a new key whose name is generated for that run (UTC time plus random hex), with a generated one-line synthetic text file. No folder marker is created.
+3. A collision test reuses only the object created by that same run, with the same file and key, and must be refused with "already exists" (exit 1) and leave the object unchanged.
+4. Checks that need the result (clipboard, SHA-256, object snapshot) run in the same command block as the upload, using read-only AWS CLI calls (`head-object`).
+5. Nothing is deleted. The operator keeps the remaining keys privately; results are recorded in [docs/acceptance.md](docs/acceptance.md) without identifiers.
+
+Should an automated runner be added later, it must stay outside ordinary test discovery and enforce a separate, operator-maintained `live-policy.json` in the machine-local config directory, with `accountId`, `permissionSet`, `bucket`, `expectedBucketOwner` and a literal `prefix` ending in `/`, provisioned from independently approved values and never copied from the runtime configuration. It must fail closed when the policy is missing, invalid or inconsistent with the verified identity, bucket owner or request; build the exact key from the approved prefix and one generated synthetic name; recheck that key at the write boundary; ask for explicit approval before each write; and never delete objects.
 
 ## Repository hygiene
 

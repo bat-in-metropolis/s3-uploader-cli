@@ -189,6 +189,19 @@ describe("loadConfig", () => {
     );
   });
 
+  it("escapes a configuration path with terminal control characters", async () => {
+    const error = await loadConfig({
+      env: { XDG_CONFIG_HOME: "/tmp/x\u001b[2Jy" },
+      home: "/home/example",
+      read: () =>
+        Promise.reject(Object.assign(new Error("ENOENT"), { code: "ENOENT" })),
+    }).catch((e: unknown) => e);
+    expect((error as Error).message).toContain(
+      "Configuration file not found: /tmp/x\\u{1b}[2Jy/bb-upload/config.json",
+    );
+    expect((error as Error).message).not.toContain("\u001b");
+  });
+
   it("reports other read failures by code only", async () => {
     const error = await loadConfig({
       ...options,

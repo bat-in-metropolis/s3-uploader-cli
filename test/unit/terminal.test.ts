@@ -25,6 +25,12 @@ describe("terminal escaping", () => {
     ["‮", "\\u{202e}"],
     ["⁦", "\\u{2066}"],
     ["﻿", "\\u{feff}"],
+    ["\u034f", "\\u{34f}"],
+    ["\u115f", "\\u{115f}"],
+    ["\u3164", "\\u{3164}"],
+    ["\uffa0", "\\u{ffa0}"],
+    ["\u{e0041}", "\\u{e0041}"],
+    ["\u{e007f}", "\\u{e007f}"],
   ])("escapes %j", (character, escaped) => {
     expect(hasUnsafeTerminalCharacters(`a${character}b`)).toBe(true);
     expect(escapeForTerminal(`a${character}b`)).toBe(`a${escaped}b`);

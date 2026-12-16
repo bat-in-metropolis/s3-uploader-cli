@@ -389,3 +389,69 @@ describe("aborting an in-flight PutObject (pinned SDK, local server)", () => {
     }
   });
 });
+
+describe("network idle timeouts on the S3 client (local server)", () => {
+  it("ends a PutObject that never gets an answer as an uncertain outcome", async () => {
+    const { createServer } = await import("node:http");
+    let requests = 0;
+    // Reads the whole body, then never answers.
+    const server = createServer((request) => {
+      requests += 1;
+      request.resume();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as { port: number };
+    const client = createS3Client(syntheticConfig, providedCredentials, {
+      maxAttempts: 1,
+      timeoutsMs: { connection: 2000, socket: 300 },
+    });
+    // After signing, send the request to the local server instead of AWS.
+    client.middlewareStack.add(
+      (next) => async (args) => {
+        const request = args.request as {
+          protocol: string;
+          hostname: string;
+          port?: number;
+        };
+        request.protocol = "http:";
+        request.hostname = "127.0.0.1";
+        request.port = port;
+        return next(args);
+      },
+      { step: "finalizeRequest", priority: "low", name: "toLocalServer" },
+    );
+    try {
+      const started = Date.now();
+      const outcome = await uploadObject(
+        client,
+        syntheticConfig,
+        "legal/report.pdf",
+        file,
+      );
+      expect(outcome.status).toBe("uncertain");
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(requests).toBe(1);
+    } finally {
+      client.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("uses 10 s connection and 60 s idle socket timeouts by default", async () => {
+    const client = createS3Client(syntheticConfig, providedCredentials);
+    const handler = client.config.requestHandler as unknown as {
+      configProvider: Promise<{
+        connectionTimeout?: number;
+        socketTimeout?: number;
+      }>;
+    };
+    await expect(handler.configProvider).resolves.toMatchObject({
+      connectionTimeout: 10_000,
+      socketTimeout: 60_000,
+    });
+    client.destroy();
+  });
+});
