@@ -12,7 +12,10 @@ import { bucketRequestParams, type AppConfig } from "./config.ts";
 import { httpStatus } from "./s3.ts";
 
 export interface HeadLike {
-  send(command: HeadObjectCommand): Promise<HeadObjectCommandOutput>;
+  send(
+    command: HeadObjectCommand,
+    options?: { abortSignal?: AbortSignal },
+  ): Promise<HeadObjectCommandOutput>;
 }
 
 // ---------------------------------------------------------------------------
@@ -127,6 +130,7 @@ function headObject(
   config: AppConfig,
   key: string,
   selector: UploadSelector,
+  abortSignal: AbortSignal | undefined,
 ): Promise<HeadObjectCommandOutput> {
   return client.send(
     new HeadObjectCommand({
@@ -135,6 +139,7 @@ function headObject(
       ChecksumMode: "ENABLED",
       ...selector,
     }),
+    abortSignal === undefined ? undefined : { abortSignal },
   );
 }
 
@@ -196,6 +201,7 @@ export async function fetchObjectOverview(
   config: AppConfig,
   key: string,
   uploaded: UploadedVersion,
+  abortSignal?: AbortSignal,
 ): Promise<OverviewResult> {
   const selector = uploadSelector(uploaded);
   if (selector === undefined) {
@@ -207,7 +213,7 @@ export async function fetchObjectOverview(
   }
   const versionId = "VersionId" in selector ? selector.VersionId : undefined;
   try {
-    const output = await headObject(client, config, key, selector);
+    const output = await headObject(client, config, key, selector, abortSignal);
     return { status: "read", stored: toStored(output) };
   } catch (error) {
     if (
@@ -225,7 +231,13 @@ export async function fetchObjectOverview(
   // The version-specific request was denied: one request by ETag instead.
   let output: HeadObjectCommandOutput;
   try {
-    output = await headObject(client, config, key, { IfMatch: uploaded.eTag });
+    output = await headObject(
+      client,
+      config,
+      key,
+      { IfMatch: uploaded.eTag },
+      abortSignal,
+    );
   } catch (error) {
     return {
       status: "unavailable",

@@ -344,3 +344,48 @@ describe("credential continuity from STS to PutObject", () => {
     expect(calls).toBe(3);
   });
 });
+
+describe("aborting an in-flight PutObject (pinned SDK, local server)", () => {
+  it("rejects promptly and is reported as uncertain, never as uploaded", async () => {
+    const { createServer } = await import("node:http");
+    const { S3Client } = await import("@aws-sdk/client-s3");
+    let received!: () => void;
+    const requestArrived = new Promise<void>((resolve) => {
+      received = resolve;
+    });
+    // Accepts the request and never answers, like a stalled network.
+    const server = createServer(() => received());
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const { port } = server.address() as { port: number };
+    const client = new S3Client({
+      region: syntheticConfig.region,
+      endpoint: `http://127.0.0.1:${port}`,
+      forcePathStyle: true,
+      credentials: providedCredentials,
+      maxAttempts: 1,
+    });
+    try {
+      const controller = new AbortController();
+      const pending = uploadObject(
+        client,
+        syntheticConfig,
+        "legal/report.pdf",
+        file,
+        controller.signal,
+      );
+      await requestArrived;
+      controller.abort();
+      const outcome = await pending;
+      expect(outcome.status).toBe("uncertain");
+      expect(outcome.status === "uncertain" && outcome.message).toContain(
+        "The upload outcome is unknown: no response from Amazon S3",
+      );
+    } finally {
+      client.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});

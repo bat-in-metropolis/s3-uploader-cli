@@ -18,6 +18,7 @@ import {
   type SsoLoginResult,
   type StsLike,
 } from "../../src/auth.ts";
+import { InterruptedError } from "../../src/terminal.ts";
 import { syntheticConfig } from "../fixtures.ts";
 
 const SUFFIX = "0123456789abcdef";
@@ -507,8 +508,23 @@ describe("authenticate", () => {
     expect(d.confirmLogin).not.toHaveBeenCalled();
   });
 
+  it("reports a cancelled SSO sign-in as an interrupt without retrying", async () => {
+    const { d } = deps([SESSION_ERROR], {
+      runLogin: vi.fn(async (): Promise<SsoLoginResult> => ({
+        status: "cancelled",
+      })),
+    });
+    const error = await authenticate(syntheticConfig, d).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(InterruptedError);
+    expect((error as Error).message).toBe(
+      "SSO sign-in was cancelled with Ctrl+C.",
+    );
+    expect(d.getCallerIdentity).toHaveBeenCalledOnce();
+  });
+
   it.each<[SsoLoginResult, RegExp]>([
-    [{ status: "cancelled" }, /cancelled/],
     [{ status: "missing-cli" }, /AWS CLI \(aws\) was not found/],
     [
       { status: "failed", exitCode: 255 },

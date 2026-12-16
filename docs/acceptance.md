@@ -6,6 +6,33 @@ only pass/fail results, exit codes and status phrases. No account IDs, bucket
 names, profile names, Regions, folder names or session names are recorded
 here.
 
+## Phases 5 and 6: live acceptance and approval (2026-12-16, commit `5d33135`)
+
+One operator-run upload of a new synthetic text file to a new, uniquely named
+key under the approved sandbox prefix, followed by a collision attempt with
+the same file and key. Nothing was deleted, and no folder marker was created.
+Phases 5 and 6 were approved after these results.
+
+| Check                                                               | Result                                  |
+| ------------------------------------------------------------------- | --------------------------------------- |
+| Node 26.14.0 and build                                              | Pass                                    |
+| Expired SSO session detected; interactive sign-in                   | Pass                                    |
+| Identity, bucket owner and Region verification                      | Pass                                    |
+| Conditional upload (A1)                                             | Pass, exit 0                            |
+| Object overview                                                     | Complete, no permission warning         |
+| Stored size, content type, last modified, storage class, encryption | Shown                                   |
+| SHA-256 shown by bb-upload                                          | Matches the local file                  |
+| A2: clipboard compared immediately after the run                    | Exact Object URL                        |
+| A3: independent HeadObject (AWS CLI) and SHA-256                    | Exit 0; exact match                     |
+| A4: object snapshot (ETag, last modified, version ID)               | Exit 0                                  |
+| C1: second upload of the same file to the same key                  | Rejected: object already exists; exit 1 |
+| C2: object after the collision attempt                              | Unchanged                               |
+| C3: clipboard after the collision attempt                           | Unchanged                               |
+
+The earlier inconclusive clipboard comparison (below) did not reproduce when
+the comparison ran in the same command block as the upload. No clipboard
+change was needed.
+
 ## Phase 6: first live upload (2026-12-16, commit `ce26047`)
 
 One operator-run upload of a synthetic text file to a new, uniquely named key
@@ -28,7 +55,7 @@ The clipboard comparison was run as a separate command after the upload, and
 other commands were copied in between, so the result is inconclusive and not
 treated as a defect. A combined upload-and-compare check is the next step.
 The denied version-specific HeadObject led to a single `If-Match` fallback
-(after `ce26047`); the collision test has not been run yet.
+(after `ce26047`); the collision test ran in the next session (above).
 
 ## Phases 5 and 6: read-only acceptance (2026-12-16)
 

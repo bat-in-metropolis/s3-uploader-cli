@@ -45,7 +45,11 @@ import {
   type S3ClientOptions,
   type S3Like,
 } from "./s3.ts";
-import { confirmDefaultNo, escapeForTerminal } from "./terminal.ts";
+import {
+  confirmDefaultNo,
+  escapeForTerminal,
+  InterruptedError,
+} from "./terminal.ts";
 import { copyToClipboard, type ClipboardResult } from "./clipboard.ts";
 import {
   compareChecksum,
@@ -91,6 +95,11 @@ export interface CliDependencies {
   readonly confirm: (message: string) => Promise<boolean>;
   /** Copies text to the clipboard. Called only after a confirmed upload. Never rejects. */
   readonly copyToClipboard: (text: string) => Promise<ClipboardResult>;
+  /**
+   * Handles Ctrl+C (SIGINT) while the upload and its follow-up run, instead
+   * of letting it end the process. Returns a function that removes the handler.
+   */
+  readonly onInterrupt: (handler: () => void) => () => void;
 }
 
 const defaultDependencies: CliDependencies = {
@@ -111,6 +120,12 @@ const defaultDependencies: CliDependencies = {
   chooseFolder: (bucket, view) => promptForAction(bucket, view),
   confirm: (message) => confirmDefaultNo(message),
   copyToClipboard: (text) => copyToClipboard(text),
+  onInterrupt: (handler) => {
+    process.on("SIGINT", handler);
+    return () => {
+      process.off("SIGINT", handler);
+    };
+  },
 };
 
 export function formatIdentity(
@@ -293,9 +308,10 @@ const URL_NOTE =
 
 /**
  * Exit status: 0 when the file was uploaded, a dry run completed, or for help
- * and version; 1 when nothing was uploaded (refused, rejected, failed or
- * cancelled); 2 for invalid arguments or a missing terminal; 3 when the upload
- * outcome is uncertain. Never rejects.
+ * and version; 1 when nothing was uploaded (refused, rejected, failed, or
+ * declined); 2 for invalid arguments or a missing terminal; 3 when the upload
+ * outcome is uncertain; 130 when Ctrl+C stopped the run before an upload was
+ * sent. Never rejects.
  */
 export async function runCli(
   args: readonly string[],
@@ -425,6 +441,10 @@ function reportFailure(
       `bb-upload: ${OUTCOME_SUMMARY[outcome.status]}, but reporting the result failed (${safeErrorLabel(error)}).\n`,
     );
     return EXIT_FOR_OUTCOME[outcome.status];
+  }
+  if (error instanceof InterruptedError) {
+    deps.writeErr(`bb-upload: ${error.message} No file was uploaded.\n`);
+    return 130;
   }
   if (
     error instanceof ConfigError ||
@@ -583,7 +603,70 @@ async function runChecksAndUpload(
   await verifyBucket(writer, config);
   await file.assertUnchanged();
 
-  const outcome = await uploadObject(writer, config, key, file);
+  // From here on, Ctrl+C must not end the process silently: while the
+  // request is in flight, its outcome is unknown and has to be reported.
+  const upload = new AbortController();
+  const followUp = new AbortController();
+  let presses = 0;
+  const removeHandler = deps.onInterrupt(() => {
+    try {
+      if (resources.outcome !== undefined) {
+        if (!followUp.signal.aborted) {
+          deps.writeErr(INTERRUPTED_AFTER_UPLOAD);
+          followUp.abort();
+        }
+      } else if (++presses === 1) {
+        deps.writeErr(INTERRUPTED_IN_FLIGHT);
+      } else if (!upload.signal.aborted) {
+        deps.writeErr(STOPPING_UPLOAD);
+        upload.abort();
+      }
+    } catch {
+      // Reporting is best effort here; the outcome is still reported below.
+    }
+  });
+  try {
+    return await sendAndReport(
+      deps,
+      config,
+      reader,
+      writer,
+      file,
+      key,
+      request,
+      resources,
+      upload.signal,
+      followUp.signal,
+    );
+  } finally {
+    removeHandler();
+  }
+}
+
+const INTERRUPTED_IN_FLIGHT =
+  "bb-upload: the upload request is in progress. Waiting for Amazon S3's answer so the result can be reported. Press Ctrl+C again to stop waiting; the outcome will then be unknown.\n";
+const STOPPING_UPLOAD =
+  "bb-upload: stopping the upload request. Its outcome will be reported as unknown.\n";
+const INTERRUPTED_AFTER_UPLOAD =
+  "bb-upload: interrupted after the upload finished. Skipping the remaining read-only steps; the result stands.\n";
+
+/**
+ * Sends the one PutObject and reports its outcome, then (after a confirmed
+ * upload) the read-only overview and the clipboard copy.
+ */
+async function sendAndReport(
+  deps: CliDependencies,
+  config: AppConfig,
+  reader: S3Like & PutLike & HeadLike,
+  writer: S3Like & PutLike,
+  file: LocalFile,
+  key: string,
+  request: UploadRequest,
+  resources: RunResources,
+  uploadSignal: AbortSignal,
+  followUpSignal: AbortSignal,
+): Promise<number> {
+  const outcome = await uploadObject(writer, config, key, file, uploadSignal);
   resources.outcome = outcome;
   const address = displayDestination(config.bucket, key);
   switch (outcome.status) {
@@ -592,7 +675,13 @@ async function runChecksAndUpload(
       // client, and cannot change the result: failures are warnings and the
       // exit status stays 0.
       deps.writeOut(formatUploaded(config, key, outcome));
-      const overview = await fetchObjectOverview(reader, config, key, outcome);
+      const overview = await fetchObjectOverview(
+        reader,
+        config,
+        key,
+        outcome,
+        followUpSignal,
+      );
       if (overview.status === "read") {
         deps.writeOut(formatStored(overview.stored, file));
       }
@@ -606,7 +695,7 @@ async function runChecksAndUpload(
           "bb-upload: warning: the SHA-256 that S3 reports for this object does not match the local file. Check the object before relying on it.\n",
         );
       }
-      if (request.copy) {
+      if (request.copy && !followUpSignal.aborted) {
         const copied = await deps.copyToClipboard(objectUrl(config, key));
         deps.writeOut(clipboardNote(copied));
       }

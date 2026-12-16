@@ -7,15 +7,15 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 
 ## Status
 
-| Phase | Scope                                                                    | State                                |
-| ----- | ------------------------------------------------------------------------ | ------------------------------------ |
-| 0–2   | Environment audit, architecture, TypeScript foundation                   | Done (foundation commit `e731aac`)   |
-| 3     | Configuration, SSO credentials, STS identity verification                | Approved (`c0c266f`)                 |
-| 4     | Read-only S3: bucket owner and Region check, folder navigation, `--dest` | Approved (`2dd4e7a`)                 |
-| 5     | Local file validation, confirmation, conditional upload                  | Approved (`3113c99`)                 |
-| 6     | Object overview, object URL, clipboard                                   | Approved for controlled live testing |
-| 7     | QA, security review, live integration tests under `live-policy.json`     | Not started                          |
-| 8     | Global installation with a pinned runtime, acceptance                    | Not started                          |
+| Phase | Scope                                                                    | State                                      |
+| ----- | ------------------------------------------------------------------------ | ------------------------------------------ |
+| 0–2   | Environment audit, architecture, TypeScript foundation                   | Done (foundation commit `e731aac`)         |
+| 3     | Configuration, SSO credentials, STS identity verification                | Approved (`c0c266f`)                       |
+| 4     | Read-only S3: bucket owner and Region check, folder navigation, `--dest` | Approved (`2dd4e7a`)                       |
+| 5     | Local file validation, confirmation, conditional upload                  | Approved after live acceptance (`5d33135`) |
+| 6     | Object overview, object URL, clipboard                                   | Approved after live acceptance (`5d33135`) |
+| 7     | Final QA and release readiness                                           | Implemented; in review                     |
+| 8     | Global installation with a pinned runtime, acceptance                    | Not started                                |
 
 Each phase is approved separately by the project owner after an independent
 review. Work does not start on a phase before that approval.
@@ -202,9 +202,20 @@ succeed. Nothing is ever written to test permissions.
 | Status | Meaning                                                                                       |
 | ------ | --------------------------------------------------------------------------------------------- |
 | 0      | Uploaded, dry run completed, help, version                                                    |
-| 1      | Nothing was uploaded: refused, rejected, failed or cancelled (including Ctrl+C in a prompt)   |
+| 1      | Nothing was uploaded: refused, rejected, failed, answered No or Cancel chosen                 |
 | 2      | Usage: invalid arguments, invalid `--dest` or object key, no terminal (before file or config) |
 | 3      | Upload outcome unknown                                                                        |
+| 130    | Ctrl+C before an upload request was sent (prompt, SSO sign-in, checks); nothing uploaded      |
+
+**Ctrl+C.** Prompts and `aws sso login` turn Ctrl+C into `InterruptedError`
+(exit 130). Outside prompts, before the upload, Node's default SIGINT
+handling ends the process (the shell reports 130); nothing has been written.
+From the PutObject send until the run ends, a SIGINT handler is installed:
+the first press while the request is in flight only prints that bb-upload is
+waiting; the second aborts the request, which is reported as uncertain
+(exit 3) with the object address, size and SHA-256. After the outcome is
+known, a press aborts the read-only overview and skips the clipboard; the
+exit status stays that of the outcome.
 
 ## Safety constraints
 
@@ -265,8 +276,6 @@ and GetObject stays forbidden.
 
 ### Unresolved
 
-- **Ctrl+C:** exits 1 in every prompt; consistent interrupt handling (for
-  example 130) is to be decided before the final release.
 - **Unusual folder names:** S3 folder names that the typed rules reject (empty
   segments, `.` or `..`, edge whitespace, `\`, control characters) can be
   browsed but not chosen. Whether to support them is open.

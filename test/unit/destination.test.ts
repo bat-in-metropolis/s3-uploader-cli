@@ -17,6 +17,7 @@ import {
   type NavigationAction,
 } from "../../src/destination.ts";
 import type { FolderListing, FolderPage } from "../../src/s3.ts";
+import { InterruptedError } from "../../src/terminal.ts";
 
 describe("normalizeDestinationPrefix", () => {
   it.each([
@@ -449,8 +450,10 @@ describe("promptForAction (real select prompt)", () => {
     });
   });
 
-  it("treats Ctrl+C as cancel", async () => {
-    await expect(drive(["\u0003"]).result).resolves.toEqual({ type: "cancel" });
+  it("turns Ctrl+C into InterruptedError, not a menu cancel", async () => {
+    await expect(drive(["\u0003"]).result).rejects.toBeInstanceOf(
+      InterruptedError,
+    );
   });
 
   it("shows the current destination and escapes unsafe folder names", async () => {

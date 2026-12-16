@@ -6,7 +6,7 @@ import {
 } from "@aws-sdk/client-sts";
 import { fromSSO } from "@aws-sdk/credential-providers";
 import type { AppConfig } from "./config.ts";
-import { confirmDefaultNo } from "./terminal.ts";
+import { confirmDefaultNo, InterruptedError } from "./terminal.ts";
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -354,7 +354,7 @@ export function runSsoLogin(
   });
 }
 
-/** Asks before running the AWS CLI. Defaults to No; Ctrl-C counts as No. */
+/** Asks before running the AWS CLI. Defaults to No; Ctrl+C throws InterruptedError. */
 export function confirmSsoLogin(
   message: string,
   context?: Parameters<typeof confirmDefaultNo>[1],
@@ -456,10 +456,7 @@ async function renewSession(
     case "succeeded":
       return;
     case "cancelled":
-      throw new AuthError(
-        "renewal",
-        "SSO sign-in was cancelled. bb-upload stopped.",
-      );
+      throw new InterruptedError("SSO sign-in was cancelled with Ctrl+C.");
     case "missing-cli":
       throw new AuthError(
         "renewal",

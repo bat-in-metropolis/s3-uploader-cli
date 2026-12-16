@@ -1,6 +1,11 @@
 import { select, Separator } from "@inquirer/prompts";
 import type { FolderListing, PrefixStatus } from "./s3.ts";
-import { escapeForTerminal, hasUnsafeTerminalCharacters } from "./terminal.ts";
+import {
+  escapeForTerminal,
+  hasUnsafeTerminalCharacters,
+  InterruptedError,
+  isPromptInterrupt,
+} from "./terminal.ts";
 
 // ---------------------------------------------------------------------------
 // Prefix rules
@@ -376,7 +381,7 @@ export function buildChoices(
   return choices;
 }
 
-/** Renders one level with @inquirer/prompts select. Ctrl+C counts as cancel. */
+/** Renders one level with @inquirer/prompts select. Ctrl+C throws InterruptedError. */
 export async function promptForAction(
   bucket: string,
   view: LevelView,
@@ -393,9 +398,7 @@ export async function promptForAction(
       context,
     );
   } catch (error) {
-    if (error instanceof Error && error.name === "ExitPromptError") {
-      return { type: "cancel" };
-    }
+    if (isPromptInterrupt(error)) throw new InterruptedError();
     throw error;
   }
 }

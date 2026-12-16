@@ -90,30 +90,38 @@ export function simulateList(
   };
 }
 
-export type FakeS3Handler = (command: SentCommand) => unknown;
+export type FakeS3Handler = (
+  command: SentCommand & { readonly abortSignal?: AbortSignal },
+) => unknown;
 
 /** Records every command and answers through the handler. */
 export function fakeS3(handler: FakeS3Handler) {
   const sent: SentCommand[] = [];
   const destroy = vi.fn();
-  const send = vi.fn(async (command: unknown) => {
-    const name =
-      command instanceof HeadBucketCommand
-        ? "HeadBucket"
-        : command instanceof ListObjectsV2Command
-          ? "ListObjectsV2"
-          : command instanceof PutObjectCommand
-            ? "PutObject"
-            : command instanceof HeadObjectCommand
-              ? "HeadObject"
-              : "OTHER";
-    const input = (command as { input: Record<string, unknown> }).input;
-    const entry = { name, input };
-    sent.push(entry);
-    const result = await handler(entry);
-    if (result instanceof Error) throw result;
-    return result;
-  });
+  const send = vi.fn(
+    async (command: unknown, options?: { abortSignal?: AbortSignal }) => {
+      const name =
+        command instanceof HeadBucketCommand
+          ? "HeadBucket"
+          : command instanceof ListObjectsV2Command
+            ? "ListObjectsV2"
+            : command instanceof PutObjectCommand
+              ? "PutObject"
+              : command instanceof HeadObjectCommand
+                ? "HeadObject"
+                : "OTHER";
+      const input = (command as { input: Record<string, unknown> }).input;
+      const entry = { name, input };
+      sent.push(entry);
+      const result = await handler(
+        options?.abortSignal === undefined
+          ? entry
+          : { ...entry, abortSignal: options.abortSignal },
+      );
+      if (result instanceof Error) throw result;
+      return result;
+    },
+  );
   return {
     client: { send, destroy } as unknown as S3Like & PutLike & HeadLike,
     sent,

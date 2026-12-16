@@ -4,6 +4,7 @@ import {
   confirmDefaultNo,
   escapeForTerminal,
   hasUnsafeTerminalCharacters,
+  InterruptedError,
 } from "../../src/terminal.ts";
 
 describe("terminal escaping", () => {
@@ -62,8 +63,11 @@ describe("confirmDefaultNo (real confirm prompt)", () => {
     ["Enter", "\r", false],
     ["y", "y\r", true],
     ["n", "n\r", false],
-    ["Ctrl+C", "\u0003", false],
   ])("%s answers %s", async (_label, keys, expected) => {
     await expect(answer(keys)).resolves.toBe(expected);
+  });
+
+  it("turns Ctrl+C into InterruptedError instead of No", async () => {
+    await expect(answer("\u0003")).rejects.toBeInstanceOf(InterruptedError);
   });
 });

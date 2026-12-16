@@ -19,6 +19,7 @@ import {
   type NavigationAction,
 } from "../../src/destination.ts";
 import { LocalFileError, type LocalFile } from "../../src/local-file.ts";
+import { InterruptedError } from "../../src/terminal.ts";
 import { syntheticConfig } from "../fixtures.ts";
 import {
   bucketWith,
@@ -125,6 +126,13 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
   const copyToClipboard = vi.fn<CliDependencies["copyToClipboard"]>(
     async () => ({ status: "copied" }),
   );
+  // Never registers a real SIGINT handler in tests.
+  const removeInterruptHandler = vi.fn();
+  let interrupt: (() => void) | undefined;
+  const onInterrupt = vi.fn<CliDependencies["onInterrupt"]>((handler) => {
+    interrupt = handler;
+    return removeInterruptHandler;
+  });
   const views: LevelView[] = [];
   const queue = [...(options.actions ?? [])];
   const chooseFolder = vi.fn(async (_bucket: string, view: LevelView) => {
@@ -147,6 +155,7 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     chooseFolder,
     confirm,
     copyToClipboard,
+    onInterrupt,
     ...options.overrides,
   });
   return {
@@ -166,6 +175,9 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     confirm,
     questions,
     copyToClipboard,
+    onInterrupt,
+    removeInterruptHandler,
+    interrupt: () => interrupt?.(),
     puts: () => s3.sent.filter((c) => c.name === "PutObject"),
     heads: () => s3.sent.filter((c) => c.name === "HeadObject"),
   };
@@ -1796,4 +1808,163 @@ describe("object overview after a confirmed upload", () => {
       expect(result.stdout).not.toContain("Object overview");
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// Phase 7: Ctrl+C
+
+describe("Ctrl+C", () => {
+  function interruptible() {
+    let handler: (() => void) | undefined;
+    const remove = vi.fn();
+    const onInterrupt = vi.fn<CliDependencies["onInterrupt"]>((h) => {
+      handler = h;
+      return remove;
+    });
+    return { onInterrupt, remove, press: () => handler?.() };
+  }
+
+  function untilAborted(signal: AbortSignal | undefined): Promise<never> {
+    return new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () =>
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+      );
+    });
+  }
+
+  const interruptedAt: [string, string[], InvokeOptions][] = [
+    [
+      "the upload question",
+      ["--dest", "legal/"],
+      {
+        overrides: {
+          confirm: () => Promise.reject(new InterruptedError()),
+        },
+      },
+    ],
+    [
+      "the folder prompt",
+      [],
+      {
+        overrides: {
+          chooseFolder: () => Promise.reject(new InterruptedError()),
+        },
+      },
+    ],
+    [
+      "SSO sign-in",
+      ["--dest", "legal/"],
+      {
+        overrides: {
+          authenticate: () =>
+            Promise.reject(
+              new InterruptedError("SSO sign-in was cancelled with Ctrl+C."),
+            ),
+        },
+      },
+    ],
+  ];
+  it.each(interruptedAt)(
+    "at %s exits 130 and uploads nothing",
+    async (_label, extra, options) => {
+      const result = await invoke(["report.pdf", ...extra], options);
+      expect(result.code).toBe(130);
+      expect(result.stderr).toMatch(
+        /^bb-upload: .*Ctrl\+C\. No file was uploaded\.\n$/,
+      );
+      expect(result.puts()).toEqual([]);
+      expect(result.onInterrupt).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps exit 1 for an explicit No", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [false],
+    });
+    expect(result.code).toBe(1);
+    expect(result.onInterrupt).not.toHaveBeenCalled();
+  });
+
+  it("guards only the upload and its follow-up, and removes the handler", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+    });
+    expect(result.code).toBe(0);
+    expect(result.onInterrupt).toHaveBeenCalledOnce();
+    expect(result.removeInterruptHandler).toHaveBeenCalledOnce();
+  });
+
+  it("does not stop an in-flight upload on the first press, and reports its result", async () => {
+    const guard = interruptible();
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: { onInterrupt: guard.onInterrupt },
+      s3: (command) => {
+        if (command.name === "PutObject") guard.press();
+        return base(command);
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Uploaded\n");
+    expect(result.stderr).toBe(
+      "bb-upload: the upload request is in progress. Waiting for Amazon S3's answer so the result can be reported. Press Ctrl+C again to stop waiting; the outcome will then be unknown.\n",
+    );
+    expect(guard.remove).toHaveBeenCalledOnce();
+  });
+
+  it("aborts on the second press and reports an uncertain outcome with exit 3", async () => {
+    const guard = interruptible();
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: { onInterrupt: guard.onInterrupt },
+      s3: (command) => {
+        if (command.name !== "PutObject") return bucketWith(KEYS)(command);
+        const pending = untilAborted(command.abortSignal);
+        guard.press();
+        guard.press();
+        return pending;
+      },
+    });
+    expect(result.code).toBe(3);
+    expect(result.stderr).toContain(
+      "bb-upload: stopping the upload request. Its outcome will be reported as unknown.\n",
+    );
+    expect(result.stderr).toContain(
+      "bb-upload: The upload outcome is unknown: no response from Amazon S3 (AbortError).",
+    );
+    expect(result.stderr).toContain("Do not retry yet");
+    expect(result.stderr).toContain(
+      `  Object:  s3://${syntheticConfig.bucket}/legal/report.pdf\n`,
+    );
+    expect(result.stderr).toContain(
+      `  SHA-256: ${createHash("sha256").update(CONTENT).digest("base64")} (base64)\n`,
+    );
+    expect(result.heads()).toEqual([]);
+    expect(result.copyToClipboard).not.toHaveBeenCalled();
+    expect(result.fileCalls.close).toBe(1);
+    expect(guard.remove).toHaveBeenCalledOnce();
+  });
+
+  it("after a confirmed upload, skips the read-only follow-up and keeps exit 0", async () => {
+    const guard = interruptible();
+    const base = bucketWith(KEYS);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: { onInterrupt: guard.onInterrupt },
+      s3: (command) => {
+        if (command.name !== "HeadObject") return base(command);
+        const pending = untilAborted(command.abortSignal);
+        guard.press();
+        return pending;
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("Uploaded\n");
+    expect(result.stderr).toContain(
+      "bb-upload: interrupted after the upload finished. Skipping the remaining read-only steps; the result stands.\n",
+    );
+    expect(result.heads()).toHaveLength(1);
+    expect(result.copyToClipboard).not.toHaveBeenCalled();
+  });
 });

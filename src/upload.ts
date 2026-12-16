@@ -12,7 +12,10 @@ import { bucketRegionHeader, httpStatus, regionMismatch } from "./s3.ts";
 // The only module that writes to S3. It sends exactly one PutObject per run.
 
 export interface PutLike {
-  send(command: PutObjectCommand): Promise<PutObjectCommandOutput>;
+  send(
+    command: PutObjectCommand,
+    options?: { abortSignal?: AbortSignal },
+  ): Promise<PutObjectCommandOutput>;
 }
 
 export type UploadSource = Pick<
@@ -86,13 +89,17 @@ export async function uploadObject(
   config: AppConfig,
   key: string,
   file: UploadSource,
+  abortSignal?: AbortSignal,
 ): Promise<UploadOutcome> {
   let body: Readable | undefined;
   let outcome: UploadOutcome;
   try {
     body = file.createReadStream();
+    // An abort (the operator's second Ctrl+C) is a failure without a
+    // response, so it is classified as uncertain like any lost response.
     const output = await client.send(
       new PutObjectCommand(putObjectInput(config, key, file, body)),
+      abortSignal === undefined ? undefined : { abortSignal },
     );
     outcome = {
       status: "uploaded",

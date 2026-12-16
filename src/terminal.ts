@@ -1,8 +1,24 @@
 import { confirm } from "@inquirer/prompts";
 
 /**
- * Asks a yes/no question that defaults to No. Ctrl-C (ExitPromptError) counts
- * as No. Used before running aws sso login and before uploading.
+ * The user pressed Ctrl+C before anything was uploaded. bb-upload stops with
+ * exit status 130 (128 + SIGINT), the shell convention for an interrupt.
+ */
+export class InterruptedError extends Error {
+  constructor(message = "Cancelled with Ctrl+C.") {
+    super(message);
+    this.name = "InterruptedError";
+  }
+}
+
+/** True for the error @inquirer/prompts raises when Ctrl+C closes a prompt. */
+export function isPromptInterrupt(error: unknown): boolean {
+  return error instanceof Error && error.name === "ExitPromptError";
+}
+
+/**
+ * Asks a yes/no question that defaults to No. Ctrl+C throws InterruptedError.
+ * Used before running aws sso login and before uploading.
  */
 export async function confirmDefaultNo(
   message: string,
@@ -11,8 +27,7 @@ export async function confirmDefaultNo(
   try {
     return await confirm({ message, default: false }, context);
   } catch (error) {
-    if (error instanceof Error && error.name === "ExitPromptError")
-      return false;
+    if (isPromptInterrupt(error)) throw new InterruptedError();
     throw error;
   }
 }

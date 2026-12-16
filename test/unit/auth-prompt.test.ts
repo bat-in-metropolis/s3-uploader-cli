@@ -2,6 +2,7 @@
 import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { confirmSsoLogin } from "../../src/auth.ts";
+import { InterruptedError } from "../../src/terminal.ts";
 
 function answer(keys: string): Promise<boolean> {
   const input = new PassThrough();
@@ -31,7 +32,7 @@ describe("confirmSsoLogin", () => {
     await expect(answer("n\r")).resolves.toBe(false);
   });
 
-  it("treats Ctrl-C as No", async () => {
-    await expect(answer("\u0003")).resolves.toBe(false);
+  it("turns Ctrl+C into InterruptedError", async () => {
+    await expect(answer("\u0003")).rejects.toBeInstanceOf(InterruptedError);
   });
 });
