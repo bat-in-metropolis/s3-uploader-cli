@@ -31,6 +31,7 @@ import {
   type LevelView,
   type NavigationAction,
 } from "./destination.ts";
+import { formatGuide } from "./guide.ts";
 import {
   formatSize,
   LocalFileError,
@@ -339,21 +340,11 @@ export function formatStored(
 const URL_NOTE =
   "bb-upload changes no access setting and has not checked who can read this object.\n";
 
-/**
- * Exit status: 0 when the file was uploaded, a dry run completed, or for help
- * and version; 1 when nothing was uploaded (refused, rejected, failed, or
- * declined); 2 for invalid arguments, an invalid --dest (including one that
- * makes the key too long for this file name), a missing terminal, or an
- * unknown or missing --bucket; 3 when the upload
- * outcome is uncertain; 130 when Ctrl+C stopped the run before an upload was
- * sent. Never rejects.
- */
-export async function runCli(
-  args: readonly string[],
-  overrides: Partial<CliDependencies> = {},
-): Promise<number> {
-  const deps: CliDependencies = { ...defaultDependencies, ...overrides };
-  const program = new Command()
+/** The one definition of the command line: parsing, --help and --guide use it. */
+function buildProgram(
+  deps: Pick<CliDependencies, "writeOut" | "writeErr">,
+): Command {
+  return new Command()
     .name("bb-upload")
     .description(
       "Upload one local file to Amazon S3 after verifying your AWS identity and the bucket. The upload is conditional: S3 refuses it if an object currently exists at the key.",
@@ -377,9 +368,31 @@ export async function runCli(
       "--no-copy",
       "do not copy the Object URL to the clipboard after uploading",
     )
+    .option("--guide", "show the detailed usage guide")
+    .addHelpText(
+      "after",
+      '\nRun "bb-upload --guide" for examples, safety guarantees and exit codes.',
+    )
     .configureOutput({ writeOut: deps.writeOut, writeErr: deps.writeErr })
     .showHelpAfterError()
     .exitOverride();
+}
+
+/**
+ * Exit status: 0 when the file was uploaded, a dry run completed, or for help,
+ * guide and version; 1 when nothing was uploaded (refused, rejected, failed, or
+ * declined); 2 for invalid arguments, an invalid --dest (including one that
+ * makes the key too long for this file name), a missing terminal, or an
+ * unknown or missing --bucket; 3 when the upload
+ * outcome is uncertain; 130 when Ctrl+C stopped the run before an upload was
+ * sent. Never rejects.
+ */
+export async function runCli(
+  args: readonly string[],
+  overrides: Partial<CliDependencies> = {},
+): Promise<number> {
+  const deps: CliDependencies = { ...defaultDependencies, ...overrides };
+  const program = buildProgram(deps);
 
   try {
     program.parse(args, { from: "user" });
@@ -387,6 +400,12 @@ export async function runCli(
     if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2;
     deps.writeErr(`bb-upload: unexpected error (${safeErrorLabel(error)}).\n`);
     return 1;
+  }
+
+  // Like --help, the guide needs no file, configuration or AWS access.
+  if (program.opts<{ guide?: boolean }>().guide === true) {
+    deps.writeOut(formatGuide(program.helpInformation()));
+    return 0;
   }
 
   // Problems that need no AWS call are reported before any AWS work.

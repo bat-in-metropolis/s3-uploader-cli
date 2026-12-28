@@ -232,3 +232,12 @@ describe("bb-upload entry point", () => {
     );
   });
 });
+
+describe("usage guide", () => {
+  it("prints with no file, configuration or AWS settings", async () => {
+    const result = await run(["--guide"]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("bb-upload guide");
+    expect(result.stderr).toBe("");
+  });
+});

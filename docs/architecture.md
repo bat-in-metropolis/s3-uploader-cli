@@ -42,6 +42,7 @@ not reconstruct or assume missing Phase 1 details.
 | `src/overview.ts`    | Object URL, S3 URI and ARN; read-only HeadObject overview of the uploaded object                                     |
 | `src/clipboard.ts`   | Copies the Object URL with `pbcopy` (no shell, text on stdin, timeout)                                               |
 | `src/terminal.ts`    | Default-No confirmation prompt and terminal escaping                                                                 |
+| `src/guide.ts`       | Text of `--guide`; reuses the generated option help (v2)                                                             |
 | `src/prompts.ts`     | File path prompt and bucket selector (v2)                                                                            |
 | `scripts/global.sh`  | Global command: generates the pinned-Node launcher and links it (install, link, uninstall); not part of the CLI      |
 

@@ -2296,3 +2296,58 @@ describe("bucket selection", () => {
     },
   );
 });
+
+describe("help and guide", () => {
+  const OPTIONS = [
+    "--bucket <name>",
+    "--allow-large-file",
+    "--dest <prefix>",
+    "--dry-run",
+    "--no-copy",
+    "--guide",
+    "--version",
+  ];
+
+  it("keeps --help concise and points to the guide", async () => {
+    const help = await invoke(["--help"]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("Usage: bb-upload [options] [file]");
+    expect(help.stdout).toContain('Run "bb-upload --guide"');
+    for (const option of OPTIONS) expect(help.stdout).toContain(option);
+    expect(help.stdout).not.toContain("EXIT CODES");
+  });
+
+  it.each([[["--guide"]], [["report.pdf", "--guide"]]])(
+    "prints the guide for %j without a file, configuration or AWS",
+    async (args) => {
+      const result = await invoke(args, { interactive: false });
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe("");
+      for (const option of OPTIONS) expect(result.stdout).toContain(option);
+      for (const heading of [
+        "COPYING A FILE PATH",
+        "INTERACTIVE UPLOAD",
+        "BUCKETS AND DESTINATIONS",
+        "EXAMPLES",
+        "FILE SIZE AND LARGE FILES",
+        "DRY RUN",
+        "SAFETY",
+        "EXIT CODES",
+        "COMMON ERRORS",
+      ]) {
+        expect(result.stdout).toContain(heading);
+      }
+      expect(result.stdout).toContain("104,857,600 bytes");
+      expect(result.stdout).toContain("209,715,200 bytes");
+      expect(result.openFile).not.toHaveBeenCalled();
+      expect(result.promptFilePath).not.toHaveBeenCalled();
+      expect(result.loadConfig).not.toHaveBeenCalled();
+      expect(result.authenticate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still rejects an unknown option given with --guide", async () => {
+    const result = await invoke(["--guide", "--nope"]);
+    expect(result.code).toBe(2);
+  });
+});

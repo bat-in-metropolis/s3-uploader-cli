@@ -18,6 +18,7 @@ is pending for every row.
 | Large file opt-in (200 MiB)   | 728 tests pass | Pending             |
 | Optional file and path prompt | 743 tests pass | Pending             |
 | Multi-bucket configuration    | 787 tests pass | Pending             |
+| Help and usage guide          | 792 tests pass | Pending             |
 
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 
