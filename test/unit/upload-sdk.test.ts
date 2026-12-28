@@ -6,10 +6,13 @@
  */
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import type { S3Client } from "@aws-sdk/client-s3";
+import { S3Client } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   authorizeWrite,
@@ -453,5 +456,104 @@ describe("network idle timeouts on the S3 client (local server)", () => {
       socketTimeout: 60_000,
     });
     client.destroy();
+  });
+});
+
+describe("local read error through the real HTTP transport", () => {
+  // A loopback server and the SDK's own request handler, so the body is piped
+  // into a real socket. The server never answers: only the abort can end the
+  // request.
+  async function loopback(onData: () => void = () => {}) {
+    const seen = { requests: 0, bytes: 0 };
+    let closed: () => void = () => {};
+    const connectionClosed = new Promise<void>((resolve) => {
+      closed = resolve;
+    });
+    const server = createServer((request) => {
+      seen.requests += 1;
+      request.on("error", () => {});
+      request.socket.once("close", () => closed());
+      request.on("data", (chunk: Buffer) => {
+        seen.bytes += chunk.length;
+        onData();
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const client = new S3Client({
+      region: syntheticConfig.region,
+      endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      forcePathStyle: true,
+      credentials: providedCredentials,
+      maxAttempts: 1,
+      logger: {
+        debug: () => {},
+        info: () => {},
+        warn: () => {},
+        error: () => {},
+      },
+    });
+    const close = () => {
+      client.destroy();
+      server.closeAllConnections();
+      server.close();
+    };
+    return { client, seen, connectionClosed, close };
+  }
+
+  it("aborts a partly sent request and reports an uncertain outcome", async () => {
+    let body: Readable | undefined;
+    const server = await loopback(() =>
+      body?.destroy(Object.assign(new Error("x"), { code: "EIO" })),
+    );
+    try {
+      const outcome = await uploadObject(
+        server.client,
+        syntheticConfig,
+        "k.pdf",
+        {
+          size: 1024 * 1024,
+          contentType: file.contentType,
+          sha256: file.sha256,
+          createReadStream: () => {
+            body = new Readable({ read() {} });
+            body.push(Buffer.alloc(64 * 1024));
+            return body;
+          },
+        },
+      );
+      expect(outcome.status).toBe("uncertain");
+      expect(JSON.stringify(outcome)).toContain("local file could not be read");
+      await server.connectionClosed;
+      expect(server.seen.requests).toBe(1);
+      expect(server.seen.bytes).toBeGreaterThan(0);
+    } finally {
+      server.close();
+    }
+  });
+
+  it("survives a real file system read error and leaves the handle closable", async () => {
+    const server = await loopback();
+    // Reading a directory handle fails with EISDIR.
+    const handle = await open(dir, "r");
+    try {
+      const outcome = await uploadObject(
+        server.client,
+        syntheticConfig,
+        "k.pdf",
+        {
+          size: 1024,
+          contentType: file.contentType,
+          sha256: file.sha256,
+          createReadStream: () => handle.createReadStream({ autoClose: false }),
+        },
+      );
+      expect(outcome.status).toBe("uncertain");
+      expect(JSON.stringify(outcome)).toContain("local file could not be read");
+    } finally {
+      await handle.close();
+      server.close();
+    }
   });
 });

@@ -81,8 +81,10 @@ export type UploadOutcome = (
 /**
  * Sends one PutObject and reports a definite or uncertain outcome. Never
  * throws and never retries: the client passed in must be created with
- * maxAttempts 1. The body stream is destroyed afterwards (a failure there is
- * reported in cleanupProblem); the file handle is left for the caller to close.
+ * maxAttempts 1. A read error on the body stream aborts the request and, unless
+ * the client had already received S3's answer, makes the outcome uncertain.
+ * The body stream is destroyed afterwards (a failure there is reported in
+ * cleanupProblem); the file handle is left for the caller to close.
  */
 export async function uploadObject(
   client: PutLike,
@@ -93,13 +95,22 @@ export async function uploadObject(
 ): Promise<UploadOutcome> {
   let body: Readable | undefined;
   let outcome: UploadOutcome;
+  // The SDK pipes the body into the request, and a pipe does not forward the
+  // source's errors: without a listener a read error ends the process, and
+  // without an abort the request waits for the idle timeout.
+  const readFailure = new AbortController();
+  const signal =
+    abortSignal === undefined
+      ? readFailure.signal
+      : AbortSignal.any([abortSignal, readFailure.signal]);
   try {
     body = file.createReadStream();
+    body.on("error", () => readFailure.abort());
     // An abort (the operator's second Ctrl+C) is a failure without a
     // response, so it is classified as uncertain like any lost response.
     const output = await client.send(
       new PutObjectCommand(putObjectInput(config, key, file, body)),
-      abortSignal === undefined ? undefined : { abortSignal },
+      { abortSignal: signal },
     );
     outcome = {
       status: "uploaded",
@@ -107,7 +118,15 @@ export async function uploadObject(
       ...(output.VersionId ? { versionId: output.VersionId } : {}),
     };
   } catch (error) {
-    outcome = classifyUploadError(error, config, body === undefined);
+    // S3's own answer (an HTTP status) still decides the outcome. Without
+    // one, part of the request may have reached S3.
+    outcome =
+      readFailure.signal.aborted && httpStatus(error) === undefined
+        ? {
+            status: "uncertain",
+            message: `The upload outcome is unknown: the local file could not be read while it was being sent. ${UNCERTAIN_ADVICE}`,
+          }
+        : classifyUploadError(error, config, body === undefined);
   }
   // Releasing the stream happens after the outcome is decided and can only
   // add a note to it.

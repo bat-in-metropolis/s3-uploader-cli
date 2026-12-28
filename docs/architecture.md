@@ -156,7 +156,7 @@ fakes. There are no classes beyond error types, and no framework.
   | --------- | ------------------------------------------------------------------------------------------------- | ---- |
   | Uploaded  | 2xx                                                                                               | 0    |
   | Rejected  | 412, 409, BadDigest, InvalidDigest, IncompleteBody, 403, other 4xx, Region mismatch, nothing sent | 1    |
-  | Uncertain | 5xx, 2xx with an unreadable response, no response after sending                                   | 3    |
+  | Uncertain | 5xx, 2xx with an unreadable response, no response after sending, local read error during the send | 3    |
 
 - **Uncertain outcome:** the operator is told to check whether the exact key
   exists and holds this file before deciding to upload again. The object

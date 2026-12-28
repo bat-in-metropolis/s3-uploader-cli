@@ -165,6 +165,96 @@ describe("stream cleanup after the request", () => {
   });
 });
 
+describe("local read error during the request", () => {
+  /** Delivers part of the content, then fails as a disk or network drive can. */
+  function failingSource() {
+    const { file, streams } = source();
+    return {
+      streams,
+      file: {
+        ...file,
+        createReadStream: () => {
+          let reads = 0;
+          const stream = new Readable({
+            read() {
+              if (reads++ === 0) this.push(CONTENT.subarray(0, 4));
+              else this.destroy(Object.assign(new Error("x"), { code: "EIO" }));
+            },
+          });
+          streams.push(stream);
+          return stream;
+        },
+      },
+    };
+  }
+
+  /** A request still waiting for S3: it ends only when it is aborted. */
+  function waitingClient() {
+    const send = vi.fn(
+      (
+        command: { input: { Body: Readable } },
+        options?: { abortSignal?: AbortSignal },
+      ) =>
+        new Promise((_resolve, reject) => {
+          command.input.Body.resume();
+          options?.abortSignal?.addEventListener("abort", () => {
+            reject(Object.assign(new Error("x"), { name: "AbortError" }));
+          });
+        }),
+    );
+    return { client: { send } as unknown as PutLike, send };
+  }
+
+  it("aborts the request and reports an uncertain outcome, once", async () => {
+    const { file, streams } = failingSource();
+    const fake = waitingClient();
+    const caller = new AbortController();
+    const outcome = await uploadObject(
+      fake.client,
+      syntheticConfig,
+      "k",
+      file,
+      caller.signal,
+    );
+    expect(outcome.status).toBe("uncertain");
+    const message = outcome.status === "uncertain" ? outcome.message : "";
+    expect(message).toContain("local file could not be read");
+    expect(message).toContain("Do not retry yet");
+    expect(fake.send).toHaveBeenCalledOnce();
+    expect(streams[0]?.destroyed).toBe(true);
+    // The read failure is not reported as the operator's cancellation.
+    expect(caller.signal.aborted).toBe(false);
+  });
+
+  it("still aborts when the caller cancels", async () => {
+    const fake = waitingClient();
+    const caller = new AbortController();
+    const pending = uploadObject(
+      fake.client,
+      syntheticConfig,
+      "k",
+      source().file,
+      caller.signal,
+    );
+    caller.abort();
+    const outcome = await pending;
+    expect(outcome.status).toBe("uncertain");
+    expect(JSON.stringify(outcome)).not.toContain("local file");
+  });
+
+  it("keeps a definite answer from S3 that arrives despite the read error", async () => {
+    const { file } = failingSource();
+    const send = vi.fn(async (command: { input: { Body: Readable } }) => {
+      command.input.Body.resume();
+      await new Promise((resolve) => command.input.Body.once("close", resolve));
+      throw sdkError("PreconditionFailed", 412);
+    });
+    await expect(
+      uploadObject({ send } as unknown as PutLike, syntheticConfig, "k", file),
+    ).resolves.toMatchObject({ status: "rejected", reason: "exists" });
+  });
+});
+
 describe("classifyUploadError", () => {
   it.each([
     [

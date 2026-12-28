@@ -1481,6 +1481,36 @@ describe("uncertain upload outcome", () => {
     expect(result.stderr).not.toMatch(/safe to (re-?run|retry)|again is safe/i);
     expect(result.puts()).toHaveLength(1);
   });
+
+  it("exits 3 and releases everything when the local file cannot be read", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      // bucketScript reads the body before answering, so the read error
+      // surfaces during the request.
+      s3: bucketScript({
+        put: () => ({ $metadata: { httpStatusCode: 200 } }),
+      }),
+      file: {
+        createReadStream: () =>
+          new Readable({
+            read() {
+              this.destroy(Object.assign(new Error("x"), { code: "EIO" }));
+            },
+          }),
+      },
+    });
+    expect(result.code).toBe(3);
+    expect(result.stderr).toContain("local file could not be read");
+    expect(result.stderr).toContain(
+      `  Object:  s3://${syntheticConfig.bucket}/legal/report.pdf\n`,
+    );
+    expect(result.puts()).toHaveLength(1);
+    expect(result.heads()).toHaveLength(0);
+    expect(result.copyToClipboard).not.toHaveBeenCalled();
+    expect(result.fileCalls.close).toBe(1);
+    expect(result.destroy).toHaveBeenCalled();
+    expect(result.removeInterruptHandler).toHaveBeenCalledOnce();
+  });
 });
 
 // ---------------------------------------------------------------------------
