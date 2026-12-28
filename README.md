@@ -18,6 +18,7 @@ nvm exec 26.14.0 pnpm start --version
 `pnpm dev` uses Node's native TypeScript support. `pnpm build` compiles ESM with plain `tsc` and marks the macOS executable `dist/cli.js` runnable. Rebuild after editing source to update `pnpm start`. The package bin name is `bb-upload`. Run directly, `dist/cli.js` uses the active Node; the global command below always uses the pinned one.
 
 ```sh
+bb-upload                                          # asks for the file path
 bb-upload ~/Downloads/report.pdf                   # choose the folder with arrow keys and Enter
 bb-upload report.pdf --dest legal/pdf/             # use a typed destination instead
 bb-upload report.pdf --dest /                      # the bucket root
@@ -144,6 +145,8 @@ Typed `--dest` values follow rules defined in Phase 4: `/` means the bucket root
 A destination is reported as an existing folder (something is visible under it, or it is the root), a new or empty folder (nothing visible), or unverified (listing it is not permitted). A failed listing never counts as "does not exist": network and other operational failures stop the run. Uploading to a new or unverified destination needs an extra confirmation.
 
 ## File validation and upload
+
+Without a file argument, bb-upload asks for the path (in Finder, select the file and press Option + Command + C to copy it). The answer is taken literally: nothing is unquoted, unescaped or trimmed, so do not add quotes around it. An empty or invalid answer ends the run; it is not asked again. Without a terminal the argument is required (exit 2).
 
 The file argument may be absolute, relative to the current folder, or start with `~/`. `~user` paths and paths ending in `/` are rejected. Before configuration is read or AWS is contacted, bb-upload:
 

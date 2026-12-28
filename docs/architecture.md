@@ -42,6 +42,7 @@ not reconstruct or assume missing Phase 1 details.
 | `src/overview.ts`    | Object URL, S3 URI and ARN; read-only HeadObject overview of the uploaded object                                     |
 | `src/clipboard.ts`   | Copies the Object URL with `pbcopy` (no shell, text on stdin, timeout)                                               |
 | `src/terminal.ts`    | Default-No confirmation prompt and terminal escaping                                                                 |
+| `src/prompts.ts`     | File path prompt (v2)                                                                                                |
 | `scripts/global.sh`  | Global command: generates the pinned-Node launcher and links it (install, link, uninstall); not part of the CLI      |
 
 External effects (AWS clients, prompts, file access, output) are injected
@@ -50,8 +51,9 @@ fakes. There are no classes beyond error types, and no framework.
 
 ## Run order
 
-1. Parse arguments; validate `--dest`; require a terminal unless this is a
-   `--dest` dry run (exit 2).
+1. Parse arguments; validate `--dest`; require a file argument without a
+   terminal, and a terminal unless this is a `--dest` dry run (exit 2). With no
+   argument, ask for the path and take it literally (v2).
 2. Open and validate the local file and the typed object key (before any
    configuration or AWS work).
 3. Load configuration. Resolve the SSO profile's credentials and verify the

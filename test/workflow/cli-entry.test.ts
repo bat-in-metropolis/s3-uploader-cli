@@ -109,7 +109,7 @@ describe("bb-upload entry point", () => {
       AWS_ACCESS_KEY_ID: "SYNTHETIC-AMBIENT-KEY-ID",
     });
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain("Usage: bb-upload [options] <file>");
+    expect(result.stdout).toContain("Usage: bb-upload [options] [file]");
   });
 
   it("prints the version with no configuration", async () => {

@@ -28,6 +28,7 @@ import {
 import {
   LocalFileError,
   openLocalFile,
+  resolveLocalPath,
   type LocalFile,
 } from "../../src/local-file.ts";
 import { InterruptedError } from "../../src/terminal.ts";
@@ -128,6 +129,9 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
   );
   const { file, calls: fileCalls } = fakeFile(options.file);
   const openFile = vi.fn<CliDependencies["openFile"]>(async () => file);
+  const promptFilePath = vi.fn<CliDependencies["promptFilePath"]>(
+    async () => "typed/report.pdf",
+  );
   const answers = [...(options.answers ?? [])];
   const questions: string[] = [];
   const confirm = vi.fn<CliDependencies["confirm"]>(async (question) => {
@@ -158,6 +162,7 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
       stderr += text;
     },
     openFile,
+    promptFilePath,
     loadConfig,
     authenticate,
     authorizeWrite,
@@ -182,6 +187,7 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
     sent: s3.sent,
     destroy: s3.destroy,
     openFile,
+    promptFilePath,
     fileCalls,
     confirm,
     questions,
@@ -219,7 +225,7 @@ describe("CLI arguments", () => {
     expect(result.authenticate).not.toHaveBeenCalled();
   });
 
-  it.each([[], ["--unknown"], ["first.txt", "second.txt"]])(
+  it.each([["--unknown"], ["first.txt", "second.txt"]])(
     "rejects invalid invocation %j before any configuration or AWS work",
     async (...args) => {
       const result = await invoke(args);
@@ -2118,5 +2124,64 @@ describe("large file opt-in", () => {
     expect(result.stdout).toMatch(
       /Uploading \d+ bytes[^\n]*\.\.\.\nUploaded\n/,
     );
+  });
+});
+
+describe("file path prompt", () => {
+  const DRY = ["--dest", "legal/", "--dry-run"];
+
+  it("asks only when no file argument is given, and uses the answer as is", async () => {
+    const asked = await invoke(DRY);
+    expect(asked.code).toBe(0);
+    expect(asked.stdout).toContain("Option + Command + C");
+    expect(asked.promptFilePath).toHaveBeenCalledOnce();
+    expect(asked.openFile).toHaveBeenCalledExactlyOnceWith("typed/report.pdf", {
+      allowLargeFile: false,
+    });
+
+    const given = await invoke(["report.pdf", ...DRY]);
+    expect(given.promptFilePath).not.toHaveBeenCalled();
+    expect(given.stdout).not.toContain("Option + Command + C");
+  });
+
+  it.each([[[] as string[]], [["--dest", "legal/", "--dry-run"]]])(
+    "exits 2 without a terminal, before the file or configuration (%j)",
+    async (args) => {
+      const result = await invoke(args, { interactive: false });
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain("no file was given");
+      expect(result.promptFilePath).not.toHaveBeenCalled();
+      expect(result.openFile).not.toHaveBeenCalled();
+      expect(result.loadConfig).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["an empty answer", DRY],
+    ["an empty argument", ["", ...DRY]],
+  ])("stops with exit 1 for %s, without re-asking", async (_name, args) => {
+    const promptFilePath = vi.fn(async () => "");
+    const result = await invoke(args, {
+      overrides: {
+        promptFilePath,
+        openFile: (path, options) =>
+          openLocalFile(resolveLocalPath(path, "/work", "/home/x"), options),
+      },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("The file path is empty.");
+    expect(promptFilePath).toHaveBeenCalledTimes(args === DRY ? 1 : 0);
+    expect(result.loadConfig).not.toHaveBeenCalled();
+  });
+
+  it("exits 130 on Ctrl+C at the prompt, before any configuration or AWS work", async () => {
+    const result = await invoke(DRY, {
+      overrides: {
+        promptFilePath: () => Promise.reject(new InterruptedError()),
+      },
+    });
+    expect(result.code).toBe(130);
+    expect(result.stderr).toContain("No file was uploaded.");
+    expect(result.loadConfig).not.toHaveBeenCalled();
   });
 });

@@ -12,10 +12,11 @@ Offline checks run by the assistant: typecheck, lint, format check, build and
 the test suite. **No live AWS check has been run for v2.** Operator acceptance
 is pending for every row.
 
-| Change                      | Offline result | Operator acceptance |
-| --------------------------- | -------------- | ------------------- |
-| Read error during upload    | 710 tests pass | Pending             |
-| Large file opt-in (200 MiB) | 728 tests pass | Pending             |
+| Change                        | Offline result | Operator acceptance |
+| ----------------------------- | -------------- | ------------------- |
+| Read error during upload      | 710 tests pass | Pending             |
+| Large file opt-in (200 MiB)   | 728 tests pass | Pending             |
+| Optional file and path prompt | 743 tests pass | Pending             |
 
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 

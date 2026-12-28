@@ -53,6 +53,7 @@ import {
   InterruptedError,
 } from "./terminal.ts";
 import { copyToClipboard, type ClipboardResult } from "./clipboard.ts";
+import { FILE_PATH_TIP, promptForFilePath } from "./prompts.ts";
 import {
   compareChecksum,
   fetchObjectOverview,
@@ -67,6 +68,8 @@ import { uploadObject, type PutLike, type UploadOutcome } from "./upload.ts";
 export interface CliDependencies {
   readonly writeOut: (text: string) => void;
   readonly writeErr: (text: string) => void;
+  /** Asks for the file path. Called only when no argument was given. */
+  readonly promptFilePath: () => Promise<string>;
   /** Resolves and validates the local file. Called before configuration or AWS. */
   readonly openFile: (
     path: string,
@@ -114,6 +117,7 @@ const defaultDependencies: CliDependencies = {
   writeErr: (text) => {
     process.stderr.write(text);
   },
+  promptFilePath: () => promptForFilePath(),
   openFile: (path, options) =>
     openLocalFile(resolveLocalPath(path, process.cwd(), homedir()), options),
   loadConfig: () => loadConfig(),
@@ -329,8 +333,8 @@ export async function runCli(
     )
     .version(manifest.version)
     .argument(
-      "<file>",
-      "local file to upload (at most 100 MiB; see --allow-large-file)",
+      "[file]",
+      "local file to upload, asked for if omitted (at most 100 MiB; see --allow-large-file)",
     )
     .option("--allow-large-file", "accept files over 100 MiB, up to 200 MiB")
     .option(
@@ -365,7 +369,8 @@ export async function runCli(
     allowLargeFile?: boolean;
   }>();
   const dryRun = options.dryRun === true;
-  const fileArgument = program.args[0] ?? "";
+  // Only a missing argument is asked for; an empty one stays an error.
+  const fileArgument = program.args[0];
   let destPrefix: string | undefined;
   if (options.dest !== undefined) {
     const validation = normalizeDestinationPrefix(options.dest);
@@ -376,6 +381,12 @@ export async function runCli(
     destPrefix = validation.prefix;
   }
   const interactive = deps.isInteractive();
+  if (fileArgument === undefined && !interactive) {
+    deps.writeErr(
+      "bb-upload: no file was given and no terminal is available to ask for one. Pass the file as an argument. No file was uploaded.\n",
+    );
+    return 2;
+  }
   if (destPrefix === undefined && !interactive) {
     deps.writeErr(
       'bb-upload: no terminal is available for folder navigation. Use --dest <prefix> ("/" for the bucket root).\n',
@@ -425,7 +436,8 @@ interface RunResources {
 }
 
 interface UploadRequest {
-  readonly fileArgument: string;
+  /** Undefined when the file is to be asked for. */
+  readonly fileArgument: string | undefined;
   readonly destPrefix: string | undefined;
   readonly dryRun: boolean;
   readonly copy: boolean;
@@ -538,7 +550,12 @@ async function runChecksAndUpload(
   resources: RunResources,
 ): Promise<number> {
   const { destPrefix } = request;
-  const file = await deps.openFile(request.fileArgument, {
+  let path = request.fileArgument;
+  if (path === undefined) {
+    deps.writeOut(FILE_PATH_TIP);
+    path = await deps.promptFilePath();
+  }
+  const file = await deps.openFile(path, {
     allowLargeFile: request.allowLargeFile,
   });
   resources.file = file;
