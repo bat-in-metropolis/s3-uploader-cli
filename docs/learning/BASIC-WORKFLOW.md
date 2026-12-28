@@ -183,7 +183,7 @@ unchanged (it is careful with spaces and quotes). Node.js makes the list
 available to the app, and the app hands it to the **Commander** library,
 which understands:
 
-- the file argument (required);
+- the file argument (asked for if omitted);
 - `--dest <folder>`: choose the destination by typing it instead of using the menu;
 - `--dry-run`: do every check but do not upload;
 - `--no-copy`: do not touch the clipboard;

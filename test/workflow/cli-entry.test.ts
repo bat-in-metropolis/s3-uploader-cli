@@ -241,3 +241,39 @@ describe("usage guide", () => {
     expect(result.stderr).toBe("");
   });
 });
+
+describe("multi-bucket configuration file", () => {
+  const bucket = (name: string, profile: string) => ({
+    ...syntheticConfig,
+    bucket: name,
+    profile,
+    publicAccess: "unknown",
+  });
+  const config = {
+    version: 2,
+    buckets: [
+      bucket("example-first-bucket", "example-first"),
+      bucket("example-second-bucket", "example-second"),
+    ],
+  };
+  const DRY = ["report.pdf", "--dest", "reports/", "--dry-run"];
+
+  it("requires --bucket without a terminal and lists the configured names", async () => {
+    writeAppConfig(join(home, ".config"), config);
+    const result = await run(DRY);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("Use --bucket <name>");
+    expect(result.stderr).toContain(
+      "example-first-bucket, example-second-bucket",
+    );
+  });
+
+  it("uses only the named bucket's profile", async () => {
+    writeAppConfig(join(home, ".config"), config);
+    const result = await run([...DRY, "--bucket", "example-second-bucket"]);
+    // The profile does not exist in the synthetic home, so this stops locally.
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("example-second");
+    expect(result.stderr).not.toContain("example-first");
+  });
+});

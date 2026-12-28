@@ -209,7 +209,7 @@ fakes. There are no classes beyond error types, and no framework.
   with each key segment percent-encoded per RFC 3986 and `/` kept, matching
   the request path the SDK serializes (tested offline). Dotted bucket names
   use path style. China and GovCloud Regions use their partition's domain and
-  ARN partition. The URL identifies the object and grants no access; nothing
+  ARN partition. The URL identifies the object; nothing
   is presigned and no access setting is changed.
 - **Clipboard:** `/usr/bin/pbcopy` on macOS (absolute path), spawned without a shell or arguments, the
   URL on stdin without a trailing newline, 3-second timeout. Elsewhere, or on
@@ -217,8 +217,9 @@ fakes. There are no classes beyond error types, and no framework.
 
 ## Dry run
 
-`--dry-run` runs steps 1–6, prints the summary, sends no PutObject, asks
-nothing, and exits 0. It works without a terminal when `--dest` is given. It
+`--dry-run` runs steps 1–6, prints the summary, sends no PutObject, skips the
+upload confirmation, and exits 0 (in a terminal it can still ask for the file,
+bucket, folder or sign-in). It works without a terminal when `--dest` is given. It
 does not test PutObject permission and does not guarantee that an upload would
 succeed. Nothing is ever written to test permissions.
 

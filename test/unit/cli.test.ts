@@ -2351,3 +2351,52 @@ describe("help and guide", () => {
     expect(result.code).toBe(2);
   });
 });
+
+describe("prompted large upload to a chosen bucket with a renewed session", () => {
+  it("keeps the chosen bucket and confirms again", async () => {
+    const first: AppConfig = { ...syntheticConfig, publicAccess: "unknown" };
+    const second: AppConfig = {
+      ...syntheticConfig,
+      bucket: "example.test",
+      profile: "example-site",
+      publicAccess: "public",
+    };
+    const authorizeWrite = vi
+      .fn<CliDependencies["authorizeWrite"]>()
+      .mockResolvedValueOnce({
+        status: "renewed",
+        session: { identity: IDENTITY, credentials: RENEWED_PROVIDER },
+      })
+      .mockResolvedValueOnce(AUTHORIZED);
+    const result = await invoke(["--dest", "legal/", "--allow-large-file"], {
+      answers: [true, true],
+      overrides: {
+        authorizeWrite,
+        chooseBucket: async () => second,
+        loadConfig: async () => ({
+          path: "/home/example/.config/bb-upload/config.json",
+          format: "v2",
+          buckets: [first, second],
+        }),
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.openFile).toHaveBeenCalledExactlyOnceWith(
+      "typed/report.pdf",
+      {
+        allowLargeFile: true,
+      },
+    );
+    expect(authorizeWrite.mock.calls.map((call) => call[0])).toEqual([
+      second,
+      second,
+    ]);
+    expect(result.questions).toHaveLength(2);
+    for (const question of result.questions) {
+      expect(question).toContain("s3://example.test/legal/report.pdf");
+      expect(question).toContain("Declared public");
+    }
+    expect(result.puts()).toHaveLength(1);
+    expect(result.puts()[0]?.input).toMatchObject({ Bucket: "example.test" });
+  });
+});

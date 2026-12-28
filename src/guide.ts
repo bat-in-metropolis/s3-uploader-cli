@@ -39,7 +39,8 @@ BUCKETS AND DESTINATIONS
   profile, account, permission set, owner and Region.
   --dest <prefix> names a folder instead of browsing; "/" is the bucket root.
   A folder that does not exist yet (nothing is visible under it), or one that
-  cannot be listed, needs an extra confirmation. The file keeps its own name.
+  cannot be listed, needs an extra confirmation. The object is named as you
+  typed or pasted the file name, including its case.
   Without a terminal, only a dry run works, and it needs the file, --dest and,
   with a multi-bucket configuration, --bucket.
 
@@ -75,6 +76,8 @@ SAFETY
   - bb-upload does not check who can read an object. The public access shown is
     what your configuration declares. An upload to a public bucket may be
     readable by anyone at once, and bb-upload cannot take it back.
+  - .html, .svg and .js files can run script on a website that serves them.
+  - The copied Object URL is the S3 address, not a website or CDN address.
   - The upload is attempted once. It is never retried automatically.
 
 EXIT CODES

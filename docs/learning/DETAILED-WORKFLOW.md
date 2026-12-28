@@ -387,7 +387,8 @@ Each step lists: **file**, **function**, **called by**, **input → output**,
 - **Why:** throwing instead of exiting keeps `runCli` a normal function that
   returns a number, which tests can call directly.
 - **Next:** pre-AWS checks.
-- **Failures:** unknown option or missing file argument → help text, exit 2.
+- **Failures:** unknown option → help text, exit 2. A missing file argument is
+  asked for in a terminal; without one it exits 2 with a one-line message.
 
 ### B.5 Checks that need neither a file nor AWS [App]
 
@@ -480,7 +481,8 @@ Each step lists: **file**, **function**, **called by**, **input → output**,
 
 - **File / function:** `src/config.ts` → `loadConfig(options = {})`, called
   as `deps.loadConfig()`.
-- **Output:** `{ path, config: AppConfig }`; `runChecksAndUpload` keeps
+- **Output:** `{ path, format, buckets }`; `selectBucket` picks one, which
+  `runChecksAndUpload` keeps
   `config`.
 - **Logic:** `resolveConfigPath` → `$XDG_CONFIG_HOME/bb-upload/config.json` if
   that variable is an absolute path, else `~/.config/bb-upload/config.json`.
