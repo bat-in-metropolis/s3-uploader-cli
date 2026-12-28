@@ -19,6 +19,7 @@ is pending for every row.
 | Optional file and path prompt | 743 tests pass | Pending             |
 | Multi-bucket configuration    | 787 tests pass | Pending             |
 | Help and usage guide          | 792 tests pass | Pending             |
+| Final regression and review   | 795 tests pass | Pending             |
 
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 
