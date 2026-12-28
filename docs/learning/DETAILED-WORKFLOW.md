@@ -8,6 +8,10 @@ its caller, and what runs next.
 It can be read on its own. For a gentler, code-free overview, read
 [BASIC-WORKFLOW.md](BASIC-WORKFLOW.md) first.
 
+This walkthrough follows the single-bucket (v1 configuration) path. Its code
+excerpts are simplified and some predate v2; read
+[V2-CHANGES.md](V2-CHANGES.md) alongside it.
+
 All configuration values are fictional placeholders (they match
 `config.example.json` and `test/fixtures.ts`).
 
@@ -148,7 +152,7 @@ Partial<CliDependencies>`. **Out:** `Promise<number>` (the exit code).
 - **Depends on it:** `cli.ts`, `auth.ts` (type `AppConfig`), `s3.ts`,
   `upload.ts`, `overview.ts` (all use `bucketRequestParams`).
 - **In:** environment (`XDG_CONFIG_HOME`), home directory, a `read` function.
-  **Out:** `LoadedConfig { path, config: AppConfig }` or a thrown
+  **Out:** `LoadedConfig { path, format, buckets }` or a thrown
   `ConfigError`.
 
 #### `src/local-file.ts` — the file being uploaded
@@ -357,7 +361,7 @@ Each step lists: **file**, **function**, **called by**, **input → output**,
   const program = new Command()
     .name("bb-upload")
     .version(manifest.version)
-    .argument("<file>", "local file to upload (at most 100 MiB)")
+    .argument("[file]", "local file to upload, asked for if omitted (...)")
     .option("--dest <prefix>", "...")
     .option("--dry-run", "...")
     .option("--no-copy", "...")
@@ -452,7 +456,7 @@ Each step lists: **file**, **function**, **called by**, **input → output**,
   const opened = snapshot(await handle.stat({ bigint: true }));
   if (!sameFile(opened, snapshot(linkStats))) throw ...;    // same device + inode as lstat saw
   if (opened.size === 0n) throw ...;
-  if (opened.size > BigInt(maxBytes)) throw ...;            // 100 MiB
+  if (sizeProblem(opened.size, options)) throw ...;         // 100 MiB, or 200 with the flag
   const sha256 = await hashHandle(handle, size);            // positional reads, 1 MiB chunks
   const checked = snapshot(await handle.stat({ bigint: true }));
   if (!sameContentState(opened, checked)) throw ...;        // size, mtime, ctime unchanged while hashing
@@ -1009,7 +1013,7 @@ flowchart TD
 
 Commander concepts:
 
-- A **command** has **arguments** (`<file>`, required) and **options**
+- A **command** has **arguments** (`[file]`, optional) and **options**
   (`--dest <prefix>` takes a value; `--dry-run` is a boolean flag).
 - `--no-copy` is Commander's negation convention: it creates `copy`, `true`
   by default, `false` when the flag is given.
@@ -1060,7 +1064,7 @@ Why the rules matter:
   `stat` follows links. `handle.stat()` describes the open fd.
 - `O_NOFOLLOW` makes `open` fail if the final path component is a symbolic
   link. `O_NONBLOCK` stops `open` from hanging on a FIFO (a named pipe).
-- A **stream** is a source of data delivered in chunks, so a 100 MiB file is
+- A **stream** is a source of data delivered in chunks, so a 200 MiB file is
   never loaded into memory at once.
 - **SHA-256** is a cryptographic hash: a 32-byte fingerprint of the content.
   Changing one byte changes the fingerprint completely. S3 expects it as
@@ -1075,7 +1079,7 @@ flowchart TD
     C --> D["handle.stat → snapshot 'opened'"]
     D --> E{"same dev+ino as lstat?"}
     E -- no --> X3["changed while it was being opened"]
-    E -- yes --> F{"size 0? over 100 MiB?"}
+    E -- yes --> F{"size 0? over the limit?"}
     F -- yes --> X4["empty / too large"]
     F -- no --> G["hashHandle: handle.read(buffer, 0, len, position)<br/>1 MiB chunks, exactly size bytes"]
     G -- "short read" --> X5["changed while it was being checked"]
@@ -1912,7 +1916,7 @@ Each item: the choice, the alternatives, and what could go wrong without it.
   );
   ```
 
-- **Streams** keep memory use flat for files up to 100 MiB.
+- **Streams** keep memory use roughly flat for files up to 200 MiB.
 - **Risk without it:** uploading a different file than the one shown and
   hashed; hanging forever on a FIFO; following a symbolic link somewhere
   unexpected.

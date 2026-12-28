@@ -14,6 +14,10 @@ source-level version of the same story, read
 All account numbers, bucket names and folder names in this guide are
 fictional placeholders.
 
+The steps below describe the single-bucket flow. v2 adds a file path prompt,
+several buckets, a 200 MiB opt-in and `--guide`: see
+[V2-CHANGES.md](V2-CHANGES.md).
+
 ---
 
 ## 1. What bb-upload does, in one paragraph
@@ -99,7 +103,7 @@ flowchart TD
     D --> E["Read the command-line words<br/>file path and options"]
     E --> F{"Options valid and<br/>terminal available?"}
     F -- no --> X2["Explain the problem<br/>exit 2"]
-    F -- yes --> G["Check the local file:<br/>exists, regular file, not empty,<br/>at most 100 MiB, compute SHA-256"]
+    F -- yes --> G["Check the local file:<br/>exists, regular file, not empty,<br/>at most 100 MiB (200 with a flag), compute SHA-256"]
     G -- problem --> X1["Explain, nothing uploaded<br/>exit 1"]
     G --> H["Load and validate config.json"]
     H -- problem --> X1
@@ -198,7 +202,8 @@ Still before any network activity, the app checks the file:
 2. It refuses things that are not plain files: folders, shortcuts (symbolic
    links), and special files such as devices.
 3. It opens the file **read-only and keeps it open** for the whole run.
-4. It refuses empty files and files larger than 100 MiB.
+4. It refuses empty files, files larger than 100 MiB unless you add
+   `--allow-large-file`, and anything larger than 200 MiB.
 5. It reads the whole file once and computes a **SHA-256 fingerprint**: a short
    code that changes completely if even one byte of the file changes.
 6. It guesses the content type from the extension (`.pdf` becomes
@@ -215,7 +220,8 @@ file was not modified, moved or replaced.
 
 The app reads `~/.config/bb-upload/config.json` (or the same file under
 `$XDG_CONFIG_HOME` if you set that). It lives **outside** the project so real
-company values never end up in Git. It has exactly seven fields:
+company values never end up in Git. The single-bucket form has exactly seven
+fields (the multi-bucket form is in [V2-CHANGES.md](V2-CHANGES.md)):
 
 ```json
 {
@@ -392,7 +398,8 @@ characters encoded, for example:
 https://example-document-assets.s3.us-west-2.amazonaws.com/legal/pdf/report.pdf
 ```
 
-The URL only **identifies** the object; it does not give anyone access.
+The URL **identifies** the object. Who can read it depends on the bucket,
+which bb-upload does not check.
 
 The app then runs macOS's `/usr/bin/pbcopy` and feeds it the URL, so it lands
 on your clipboard. `--no-copy` skips this. If copying fails, you see a note

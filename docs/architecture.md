@@ -17,8 +17,9 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 | 7     | Final QA and release readiness                                           | Approved (`0cf7982`)                       |
 | 8     | Global installation with a pinned runtime, acceptance                    | Approved after acceptance (`eefc44b`)      |
 
-**Project status:** complete. All phases (0–8) are approved; the last was
-Phase 8 on 2026-12-16.
+**Project status:** v1 is complete: all phases (0–8) are approved; the last was
+Phase 8 on 2026-12-16. v2 (`docs/v2-plan.md`) is implemented on `feature/v2`,
+not released, and has had no live AWS acceptance.
 
 Each phase is approved separately by the project owner after an independent
 review. Work does not start on a phase before that approval.

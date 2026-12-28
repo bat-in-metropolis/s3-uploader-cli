@@ -1,9 +1,9 @@
 # bb-upload v2 plan
 
-Status: **plan approved with the decisions in section 11. Only phase 0 is
-approved for implementation**; it is done on `feature/v2` and awaits your
-review. All bucket names, account
-IDs, profiles and permission sets below are fictional.
+Status: **phases 0 to 4 and the offline part of phase 5 are implemented on
+`feature/v2`** and await your review. Live acceptance, the additional buckets
+and the release are still deferred. All bucket names, account IDs, profiles and
+permission sets below are fictional.
 
 Based on commit `ac770b6`: `src/`, `test/`, `README.md`, `AGENTS.md`,
 `docs/architecture.md` and `docs/acceptance.md`.
@@ -487,3 +487,11 @@ change to the no-terminal case.
 To check by hand in phase 2: what Option+Command+C actually puts on the
 clipboard for names with spaces and quotes, and whether extra pasted lines
 answer the next prompt.
+
+### Minor choices made during implementation
+
+- `--guide` wins over a file argument, as `--help` does.
+- The `Uploading ...` line shows the exact size and no progress.
+- The bucket-selection errors list the configured names.
+- A configuration with a `version` or `buckets` key is always read as v2.
+- A definite answer from S3 outranks a simultaneous local read error.
