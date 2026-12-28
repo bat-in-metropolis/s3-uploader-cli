@@ -1,9 +1,25 @@
 {
-  "profile": "example-sso",
-  "accountId": "111111111111",
-  "accountName": "Example account",
-  "permissionSet": "ExampleUploader",
-  "region": "us-west-2",
-  "bucket": "example-document-assets",
-  "expectedBucketOwner": "222222222222"
+  "version": 2,
+  "buckets": [
+    {
+      "bucket": "example-document-assets",
+      "profile": "example-sso",
+      "accountId": "111111111111",
+      "accountName": "Example account",
+      "permissionSet": "ExampleUploader",
+      "region": "us-west-2",
+      "expectedBucketOwner": "222222222222",
+      "publicAccess": "unknown"
+    },
+    {
+      "bucket": "example.test",
+      "profile": "example-site",
+      "accountId": "333333333333",
+      "accountName": "Example site",
+      "permissionSet": "ExampleSitePublisher",
+      "region": "ap-south-1",
+      "expectedBucketOwner": "333333333333",
+      "publicAccess": "public"
+    }
+  ]
 }

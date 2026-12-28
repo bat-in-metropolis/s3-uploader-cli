@@ -15,6 +15,7 @@ import {
 import {
   ConfigError,
   loadConfig,
+  selectBucket,
   type AppConfig,
   type LoadedConfig,
 } from "./config.ts";
@@ -53,7 +54,11 @@ import {
   InterruptedError,
 } from "./terminal.ts";
 import { copyToClipboard, type ClipboardResult } from "./clipboard.ts";
-import { FILE_PATH_TIP, promptForFilePath } from "./prompts.ts";
+import {
+  FILE_PATH_TIP,
+  promptForBucket,
+  promptForFilePath,
+} from "./prompts.ts";
 import {
   compareChecksum,
   fetchObjectOverview,
@@ -77,7 +82,11 @@ export interface CliDependencies {
   ) => Promise<LocalFile>;
   /** Called only after arguments and the local file are valid, never for help or version. */
   readonly loadConfig: () => Promise<LoadedConfig>;
-  /** Called after configuration loads. */
+  /** Chooses a configured bucket; undefined means Cancel. */
+  readonly chooseBucket: (
+    buckets: readonly AppConfig[],
+  ) => Promise<AppConfig | undefined>;
+  /** Called after a bucket is selected. */
   readonly authenticate: (config: AppConfig) => Promise<AuthenticatedSession>;
   /**
    * Called after each upload confirmation with the verified provider. Returns
@@ -121,6 +130,7 @@ const defaultDependencies: CliDependencies = {
   openFile: (path, options) =>
     openLocalFile(resolveLocalPath(path, process.cwd(), homedir()), options),
   loadConfig: () => loadConfig(),
+  chooseBucket: (buckets) => promptForBucket(buckets),
   authenticate: (config) => authenticate(config),
   authorizeWrite: (config, credentials) => authorizeWrite(config, credentials),
   createS3Client: (config, credentials, options) =>
@@ -169,6 +179,21 @@ export function formatBucket(config: AppConfig): string {
   ].join("\n");
 }
 
+/**
+ * The operator's declaration, never checked: bb-upload has no permission to
+ * read access settings, so no wording says that a bucket is private.
+ */
+export function describePublicAccess(
+  config: Pick<AppConfig, "publicAccess">,
+): string {
+  const declared = {
+    public: "Declared public: anyone may be able to read this object",
+    private: "Declared not public",
+    unknown: "Public access unknown: this object may be readable by others",
+  }[config.publicAccess ?? "unknown"];
+  return `${declared} (not verified by bb-upload)`;
+}
+
 export function formatSummary(
   identity: VerifiedIdentity,
   config: AppConfig,
@@ -182,6 +207,7 @@ export function formatSummary(
     `  Permission set: ${identity.permissionSet}`,
     `  Bucket:         s3://${config.bucket} (owner ${config.expectedBucketOwner})`,
     `  Region:         ${config.region}`,
+    `  Public access:  ${describePublicAccess(config)}`,
     `  Local file:     ${escapeForTerminal(file.path)}`,
     `  Size:           ${formatSize(file.size)}`,
     `  Content type:   ${file.contentType}`,
@@ -228,7 +254,7 @@ async function confirmUpload(
   const question = destinationQuestion(config, choice);
   if (question !== undefined && !(await deps.confirm(question))) return false;
   return deps.confirm(
-    `Upload to ${displayDestination(config.bucket, key)}? S3 refuses the upload if an object currently exists at this key.`,
+    `Upload to ${displayDestination(config.bucket, key)}? S3 refuses the upload if an object currently exists at this key. ${describePublicAccess(config)}.`,
   );
 }
 
@@ -311,13 +337,14 @@ export function formatStored(
 }
 
 const URL_NOTE =
-  "The Object URL identifies the object; it does not grant access to it.\n";
+  "bb-upload changes no access setting and has not checked who can read this object.\n";
 
 /**
  * Exit status: 0 when the file was uploaded, a dry run completed, or for help
  * and version; 1 when nothing was uploaded (refused, rejected, failed, or
  * declined); 2 for invalid arguments, an invalid --dest (including one that
- * makes the key too long for this file name) or a missing terminal; 3 when the upload
+ * makes the key too long for this file name), a missing terminal, or an
+ * unknown or missing --bucket; 3 when the upload
  * outcome is uncertain; 130 when Ctrl+C stopped the run before an upload was
  * sent. Never rejects.
  */
@@ -336,6 +363,7 @@ export async function runCli(
       "[file]",
       "local file to upload, asked for if omitted (at most 100 MiB; see --allow-large-file)",
     )
+    .option("--bucket <name>", "configured bucket to upload to")
     .option("--allow-large-file", "accept files over 100 MiB, up to 200 MiB")
     .option(
       "--dest <prefix>",
@@ -367,6 +395,7 @@ export async function runCli(
     dryRun?: boolean;
     copy?: boolean;
     allowLargeFile?: boolean;
+    bucket?: string;
   }>();
   const dryRun = options.dryRun === true;
   // Only a missing argument is asked for; an empty one stays an error.
@@ -411,6 +440,7 @@ export async function runCli(
         dryRun,
         copy: options.copy !== false,
         allowLargeFile: options.allowLargeFile === true,
+        bucket: options.bucket,
       },
       resources,
     );
@@ -442,6 +472,8 @@ interface UploadRequest {
   readonly dryRun: boolean;
   readonly copy: boolean;
   readonly allowLargeFile: boolean;
+  /** The --bucket value, matched exactly against the configuration. */
+  readonly bucket: string | undefined;
 }
 
 const OUTCOME_SUMMARY: Record<UploadOutcome["status"], string> = {
@@ -574,7 +606,31 @@ async function runChecksAndUpload(
     }
   }
 
-  const { config } = await deps.loadConfig();
+  // Selection comes before authentication, so only the chosen bucket's profile
+  // is ever used or offered a sign-in.
+  const loaded = await deps.loadConfig();
+  const selection = selectBucket(loaded, request.bucket);
+  const configured = loaded.buckets.map((entry) => entry.bucket).join(", ");
+  if (selection.status === "unknown") {
+    deps.writeErr(
+      `bb-upload: unknown bucket "${escapeForTerminal(request.bucket ?? "")}". Configured: ${configured}. No file was uploaded.\n`,
+    );
+    return 2;
+  }
+  if (selection.status === "ask" && !deps.isInteractive()) {
+    deps.writeErr(
+      `bb-upload: no terminal is available to choose a bucket. Use --bucket <name>. Configured: ${configured}. No file was uploaded.\n`,
+    );
+    return 2;
+  }
+  const config =
+    selection.status === "selected"
+      ? selection.config
+      : await deps.chooseBucket(loaded.buckets);
+  if (config === undefined) {
+    deps.writeErr("Bucket selection cancelled. No file was uploaded.\n");
+    return 1;
+  }
   const session = await deps.authenticate(config);
   deps.writeOut(formatIdentity(session.identity, config));
 

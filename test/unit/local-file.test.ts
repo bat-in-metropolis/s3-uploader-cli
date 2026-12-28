@@ -340,3 +340,15 @@ describe("contentTypeFor", () => {
     expect(contentTypeFor(name)).toBe(type);
   });
 });
+
+describe("website content types", () => {
+  it.each([
+    ["site.css", "text/css"],
+    ["app.JS", "text/javascript"],
+    ["favicon.ico", "image/vnd.microsoft.icon"],
+    ["font.woff2", "font/woff2"],
+    ["clip.webm", "video/webm"],
+  ])("maps %s", (name, type) => {
+    expect(contentTypeFor(name)).toBe(type);
+  });
+});

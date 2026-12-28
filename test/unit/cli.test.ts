@@ -18,7 +18,7 @@ import {
   runCli,
   type CliDependencies,
 } from "../../src/cli.ts";
-import { ConfigError } from "../../src/config.ts";
+import { ConfigError, type AppConfig } from "../../src/config.ts";
 import { Separator } from "@inquirer/prompts";
 import {
   buildChoices,
@@ -115,7 +115,8 @@ async function invoke(args: string[], options: InvokeOptions = {}) {
   let stderr = "";
   const loadConfig = vi.fn(async () => ({
     path: "/home/example/.config/bb-upload/config.json",
-    config: syntheticConfig,
+    format: "v1" as const,
+    buckets: [syntheticConfig] as const,
   }));
   const authenticate = vi.fn<CliDependencies["authenticate"]>(
     async () => SESSION,
@@ -748,7 +749,7 @@ describe("upload confirmation and write", () => {
     });
     expect(result.code).toBe(0);
     expect(result.questions).toEqual([
-      `Upload to s3://${syntheticConfig.bucket}/legal/pdf/report.pdf? S3 refuses the upload if an object currently exists at this key.`,
+      `Upload to s3://${syntheticConfig.bucket}/legal/pdf/report.pdf? S3 refuses the upload if an object currently exists at this key. Public access unknown: this object may be readable by others (not verified by bb-upload).`,
     ]);
     // Read checks, confirmation, then identity and bucket again, the file
     // check, one write, and the read-only overview.
@@ -853,7 +854,7 @@ describe("upload confirmation and write", () => {
       expect(result.questions).toHaveLength(2);
       expect(result.questions[0]).toContain(phrase);
       expect(result.questions[1]).toContain(
-        "S3 refuses the upload if an object currently exists at this key.",
+        "S3 refuses the upload if an object currently exists at this key. Public access unknown: this object may be readable by others (not verified by bb-upload).",
       );
       expect(result.puts()).toHaveLength(1);
       expect(result.puts()[0]?.input["Key"]).toBe(`${extra[1]}report.pdf`);
@@ -1559,7 +1560,7 @@ describe("object overview after a confirmed upload", () => {
         "  Encryption:     AES256",
         "  SHA-256:        matches the local file",
         "",
-        "The Object URL identifies the object; it does not grant access to it.",
+        "bb-upload changes no access setting and has not checked who can read this object.",
         "Object URL copied to the clipboard.",
         "",
       ].join("\n"),
@@ -2184,4 +2185,114 @@ describe("file path prompt", () => {
     expect(result.stderr).toContain("No file was uploaded.");
     expect(result.loadConfig).not.toHaveBeenCalled();
   });
+});
+
+describe("bucket selection", () => {
+  const FIRST: AppConfig = { ...syntheticConfig, publicAccess: "public" };
+  const SECOND: AppConfig = {
+    ...syntheticConfig,
+    profile: "example-site",
+    bucket: "example.test",
+    expectedBucketOwner: "333333333333",
+    publicAccess: "private",
+  };
+  const DRY = ["report.pdf", "--dest", "legal/", "--dry-run"];
+  const v2 = () =>
+    Promise.resolve({
+      path: "/home/example/.config/bb-upload/config.json",
+      format: "v2" as const,
+      buckets: [FIRST, SECOND] as const,
+    });
+
+  function choose(config: AppConfig | undefined) {
+    return vi.fn<CliDependencies["chooseBucket"]>(async () => config);
+  }
+
+  it("asks, then authenticates and verifies with only the chosen settings", async () => {
+    const chooseBucket = choose(SECOND);
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+      overrides: { loadConfig: v2, chooseBucket },
+    });
+    expect(chooseBucket).toHaveBeenCalledExactlyOnceWith([FIRST, SECOND]);
+    expect(result.authenticate).toHaveBeenCalledExactlyOnceWith(SECOND);
+    expect(result.authorizeWrite.mock.calls[0]?.[0]).toBe(SECOND);
+    for (const call of result.createS3Client.mock.calls) {
+      expect(call[0]).toBe(SECOND);
+    }
+    for (const command of result.sent) {
+      expect(command.input).toMatchObject({
+        Bucket: "example.test",
+        ExpectedBucketOwner: "333333333333",
+      });
+    }
+    expect(result.puts()).toHaveLength(1);
+    expect(result.puts()[0]?.input).toMatchObject({ IfNoneMatch: "*" });
+  });
+
+  it("skips the selector for --bucket", async () => {
+    const chooseBucket = choose(undefined);
+    const result = await invoke([...DRY, "--bucket", "example.test"], {
+      interactive: false,
+      overrides: { loadConfig: v2, chooseBucket },
+    });
+    expect(result.code).toBe(0);
+    expect(chooseBucket).not.toHaveBeenCalled();
+    expect(result.authenticate).toHaveBeenCalledExactlyOnceWith(SECOND);
+    expect(result.stdout).toContain("s3://example.test");
+  });
+
+  it.each([
+    [
+      "an unknown name",
+      [...DRY, "--bucket", "nope"],
+      true,
+      2,
+      "unknown bucket",
+    ],
+    ["an empty name", [...DRY, "--bucket", ""], true, 2, "unknown bucket"],
+    ["no terminal and no --bucket", DRY, false, 2, "Use --bucket <name>"],
+  ])(
+    "stops before any AWS work for %s",
+    async (_name, args, interactive, code, message) => {
+      const result = await invoke(args, {
+        interactive,
+        overrides: { loadConfig: v2, chooseBucket: choose(FIRST) },
+      });
+      expect(result.code).toBe(code);
+      expect(result.stderr).toContain(message);
+      expect(result.authenticate).not.toHaveBeenCalled();
+      expect(result.createS3Client).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["Cancel", () => Promise.resolve(undefined), 1],
+    ["Ctrl+C", () => Promise.reject(new InterruptedError()), 130],
+  ])("stops before any AWS work on %s", async (_name, chooseBucket, code) => {
+    const result = await invoke(DRY, {
+      overrides: { loadConfig: v2, chooseBucket },
+    });
+    expect(result.code).toBe(code);
+    expect(result.authenticate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["public", "Declared public: anyone may be able to read this object"],
+    ["private", "Declared not public"],
+    ["unknown", "Public access unknown: this object may be readable by others"],
+  ] as const)(
+    "shows the %s declaration as unverified in the summary and question",
+    async (publicAccess, text) => {
+      const config: AppConfig = { ...syntheticConfig, publicAccess };
+      const result = await invoke(["report.pdf", "--dest", "legal/"], {
+        overrides: { chooseBucket: choose(config), loadConfig: v2 },
+      });
+      const full = `${text} (not verified by bb-upload)`;
+      expect(result.stdout).toContain(`  Public access:  ${full}\n`);
+      expect(result.questions.at(-1)).toContain(full);
+      expect(result.questions).toHaveLength(1);
+      expect(result.stdout).not.toMatch(/is private|does not grant access/);
+    },
+  );
 });

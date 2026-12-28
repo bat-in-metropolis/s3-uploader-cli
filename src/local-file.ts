@@ -312,6 +312,7 @@ function localFile(
 // use application/octet-stream; file contents are never inspected.
 const CONTENT_TYPES: Record<string, string> = {
   ".7z": "application/x-7z-compressed",
+  ".css": "text/css",
   ".csv": "text/csv",
   ".doc": "application/msword",
   ".docx":
@@ -322,8 +323,10 @@ const CONTENT_TYPES: Record<string, string> = {
   ".heic": "image/heic",
   ".htm": "text/html",
   ".html": "text/html",
+  ".ico": "image/vnd.microsoft.icon",
   ".jpeg": "image/jpeg",
   ".jpg": "image/jpeg",
+  ".js": "text/javascript",
   ".json": "application/json",
   ".md": "text/markdown",
   ".mov": "video/quicktime",
@@ -344,7 +347,9 @@ const CONTENT_TYPES: Record<string, string> = {
   ".tiff": "image/tiff",
   ".txt": "text/plain",
   ".wav": "audio/wav",
+  ".webm": "video/webm",
   ".webp": "image/webp",
+  ".woff2": "font/woff2",
   ".xls": "application/vnd.ms-excel",
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   ".xml": "application/xml",

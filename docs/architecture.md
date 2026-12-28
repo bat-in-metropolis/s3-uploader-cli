@@ -42,7 +42,7 @@ not reconstruct or assume missing Phase 1 details.
 | `src/overview.ts`    | Object URL, S3 URI and ARN; read-only HeadObject overview of the uploaded object                                     |
 | `src/clipboard.ts`   | Copies the Object URL with `pbcopy` (no shell, text on stdin, timeout)                                               |
 | `src/terminal.ts`    | Default-No confirmation prompt and terminal escaping                                                                 |
-| `src/prompts.ts`     | File path prompt (v2)                                                                                                |
+| `src/prompts.ts`     | File path prompt and bucket selector (v2)                                                                            |
 | `scripts/global.sh`  | Global command: generates the pinned-Node launcher and links it (install, link, uninstall); not part of the CLI      |
 
 External effects (AWS clients, prompts, file access, output) are injected
@@ -56,7 +56,8 @@ fakes. There are no classes beyond error types, and no framework.
    argument, ask for the path and take it literally (v2).
 2. Open and validate the local file and the typed object key (before any
    configuration or AWS work).
-3. Load configuration. Resolve the SSO profile's credentials and verify the
+3. Load configuration and select the bucket (`--bucket`, the v1 entry, or the
+   selector; v2). Resolve the SSO profile's credentials and verify the
    account and permission set with STS GetCallerIdentity.
 4. HeadBucket with `ExpectedBucketOwner`; compare the `x-amz-bucket-region`
    header with the configured Region.
@@ -97,6 +98,17 @@ fakes. There are no classes beyond error types, and no framework.
   accepted. A renewal at this point needs a new confirmation.
 - **Never:** inspect, copy or print credential files, SSO token caches,
   credentials or session names.
+
+## Buckets (v2)
+
+- A v1 flat file (one bucket) or `{ "version": 2, "buckets": [...] }`. Every
+  v2 entry is complete; there are no shared defaults, and duplicates are
+  rejected.
+- `selectBucket` returns one `AppConfig`, so identity, owner, Region and upload
+  checks cannot mix settings from two buckets.
+- `publicAccess` (`public`, `private`, `unknown`) is operator-declared and
+  never verified. No wording says that a bucket is private or that a URL grants
+  no access.
 
 ## Destinations
 
@@ -210,13 +222,13 @@ succeed. Nothing is ever written to test permissions.
 
 ## Exit status
 
-| Status | Meaning                                                                                                                                    |
-| ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| 0      | Uploaded, dry run completed, help, version                                                                                                 |
-| 1      | Nothing was uploaded: refused, rejected, failed, answered No or Cancel chosen                                                              |
-| 2      | Usage: invalid arguments, invalid `--dest` (also too long with this file name), no terminal; before config or AWS. A bad file name exits 1 |
-| 3      | Upload outcome unknown                                                                                                                     |
-| 130    | Ctrl+C before an upload request was sent (prompt, SSO sign-in, checks); nothing uploaded                                                   |
+| Status | Meaning                                                                                                                                                                 |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | Uploaded, dry run completed, help, version                                                                                                                              |
+| 1      | Nothing was uploaded: refused, rejected, failed, answered No or Cancel chosen                                                                                           |
+| 2      | Usage: invalid arguments, invalid `--dest`, no terminal (before config); unknown or missing required `--bucket` (after config); all before AWS. A bad file name exits 1 |
+| 3      | Upload outcome unknown                                                                                                                                                  |
+| 130    | Ctrl+C before an upload request was sent (prompt, SSO sign-in, checks); nothing uploaded                                                                                |
 
 **Ctrl+C.** Prompts and `aws sso login` turn Ctrl+C into `InterruptedError`
 (exit 130). Outside prompts, before the upload, Node's default SIGINT

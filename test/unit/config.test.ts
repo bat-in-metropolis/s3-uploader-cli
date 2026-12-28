@@ -1,9 +1,12 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
   bucketRequestParams,
   ConfigError,
   loadConfig,
   parseConfig,
+  parseConfigFile,
+  selectBucket,
   resolveConfigPath,
   type AppConfig,
 } from "../../src/config.ts";
@@ -174,7 +177,11 @@ describe("loadConfig", () => {
       },
     });
     expect(reads).toEqual([path]);
-    expect(loaded).toEqual({ path, config: syntheticConfig });
+    expect(loaded).toEqual({
+      path,
+      format: "v1",
+      buckets: [syntheticConfig],
+    });
   });
 
   it("explains a missing file", async () => {
@@ -257,3 +264,129 @@ function captureConfigError(fn: () => unknown): ConfigError {
   }
   throw new Error("expected a ConfigError");
 }
+
+describe("multi-bucket (v2) configuration", () => {
+  const first = { ...syntheticConfig, publicAccess: "public" };
+  const second = {
+    profile: "example-site",
+    accountId: "333333333333",
+    accountName: "Example site",
+    permissionSet: "ExampleSitePublisher",
+    region: "ap-south-1",
+    bucket: "example.test",
+    expectedBucketOwner: "333333333333",
+    publicAccess: "unknown",
+  };
+  const file = { version: 2, buckets: [first, second] };
+
+  it("keeps every entry complete and in file order", () => {
+    expect(parseConfigFile(file)).toEqual({
+      format: "v2",
+      buckets: [first, second],
+    });
+  });
+
+  it("reads a flat file as v1, with one bucket and no access declaration", () => {
+    const parsed = parseConfigFile({ ...syntheticConfig });
+    expect(parsed).toEqual({ format: "v1", buckets: [syntheticConfig] });
+    expect(parsed.buckets[0]).not.toHaveProperty("publicAccess");
+  });
+
+  it("still rejects publicAccess in a v1 file", () => {
+    expect(() => parseConfigFile(first)).toThrow(
+      /unknown field "publicAccess"/,
+    );
+  });
+
+  it.each([
+    [{ version: 1, buckets: [first] }, "version must be the number 2"],
+    [{ version: "2", buckets: [first] }, "version must be the number 2"],
+    [{ buckets: [first] }, "version must be the number 2"],
+    [{ version: 2 }, "buckets must be a non-empty array"],
+    [{ version: 2, buckets: [] }, "buckets must be a non-empty array"],
+    [{ version: 2, buckets: first }, "buckets must be a non-empty array"],
+    [{ version: 2, buckets: ["x"] }, "buckets[0] must be an object"],
+    [{ ...file, region: "us-west-2" }, 'unknown field "region"'],
+    [
+      { ...syntheticConfig, buckets: [first], version: 2 },
+      'unknown field "bucket"',
+    ],
+    [
+      { version: 2, buckets: [first, { ...second, bucket: first.bucket }] },
+      "buckets[1].bucket repeats an earlier entry",
+    ],
+    [
+      { version: 2, buckets: [{ ...first, publicAccess: undefined }] },
+      "buckets[0].publicAccess is required",
+    ],
+    [
+      { version: 2, buckets: [{ ...first, publicAccess: true }] },
+      'buckets[0].publicAccess must be "public", "private" or "unknown"',
+    ],
+    [
+      { version: 2, buckets: [first, { ...second, extra: 1 }] },
+      'buckets[1].unknown field "extra"',
+    ],
+  ])("rejects %j", (value, message) => {
+    expect(() => parseConfigFile(value)).toThrow(message);
+  });
+
+  it("does not inherit a missing field from another bucket", () => {
+    const incomplete = { ...second, region: undefined };
+    expect(() =>
+      parseConfigFile({ version: 2, buckets: [first, incomplete] }),
+    ).toThrow("buckets[1].region is required");
+  });
+
+  it("never repeats configured values in an error", () => {
+    const error = captureConfigError(() =>
+      parseConfigFile({
+        version: 2,
+        buckets: [
+          { ...first, accountId: "secret-looking", bucket: "BAD_NAME" },
+        ],
+      }),
+    );
+    expect(error.message).toContain("buckets[0].accountId");
+    expect(error.message).not.toMatch(/secret-looking|BAD_NAME/);
+  });
+
+  describe("selectBucket", () => {
+    const v2 = parseConfigFile(file);
+    const v2One = parseConfigFile({ version: 2, buckets: [first] });
+    const v1 = parseConfigFile({ ...syntheticConfig });
+
+    it("returns exactly the named bucket's own settings", () => {
+      expect(selectBucket(v2, "example.test")).toEqual({
+        status: "selected",
+        config: second,
+      });
+    });
+
+    it.each(["", "EXAMPLE.TEST", "example", "example.test "])(
+      "does not match %j or fall back",
+      (name) => {
+        expect(selectBucket(v2, name)).toEqual({ status: "unknown" });
+        expect(selectBucket(v1, name)).toEqual({ status: "unknown" });
+      },
+    );
+
+    it("asks for a v2 file, even with one bucket, and never for v1", () => {
+      expect(selectBucket(v2, undefined)).toEqual({ status: "ask" });
+      expect(selectBucket(v2One, undefined)).toEqual({ status: "ask" });
+      expect(selectBucket(v1, undefined)).toEqual({
+        status: "selected",
+        config: syntheticConfig,
+      });
+    });
+  });
+
+  it("accepts config.example.json", async () => {
+    const example = await readFile(
+      new URL("../../config.example.json", import.meta.url),
+      "utf8",
+    );
+    const parsed = parseConfigFile(JSON.parse(example));
+    expect(parsed.format).toBe("v2");
+  });
+});

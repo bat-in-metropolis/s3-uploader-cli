@@ -52,7 +52,8 @@ export function encodeKeyPath(key: string): string {
  * The Object URL. Virtual-hosted style, like the S3 console. A bucket name
  * containing dots cannot be used as an HTTPS host name (the wildcard
  * certificate does not match), so those buckets use path style, as the AWS
- * SDK does. The URL identifies the object; it does not grant access.
+ * SDK does. The URL
+ * identifies the object; who can read it is not checked.
  */
 export function objectUrl(
   config: Pick<AppConfig, "bucket" | "region">,
