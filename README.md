@@ -23,6 +23,7 @@ bb-upload report.pdf --dest legal/pdf/             # use a typed destination ins
 bb-upload report.pdf --dest /                      # the bucket root
 bb-upload report.pdf --dest legal/pdf/ --dry-run   # read-only checks, no upload request
 bb-upload report.pdf --dest legal/pdf/ --no-copy   # upload, but leave the clipboard alone
+bb-upload video.mp4 --allow-large-file             # over 100 MiB, up to 200 MiB
 ```
 
 | Exit status | Meaning                                                                                                                                                                                                                                               |
@@ -148,7 +149,7 @@ The file argument may be absolute, relative to the current folder, or start with
 
 1. reads the path with `lstat` and rejects a missing path, a symbolic link as the final component (links in parent folders are followed), a folder, and anything that is not a regular file;
 2. opens it read-only with `O_NOFOLLOW` and `O_NONBLOCK`, and checks that the opened file is the one inspected (same device and inode);
-3. rejects an empty file and anything over 100 MiB (104,857,600 bytes);
+3. rejects an empty file, anything over 100 MiB (104,857,600 bytes) unless `--allow-large-file` is given, and anything over 200 MiB (209,715,200 bytes) always;
 4. computes the SHA-256 of the content from the open handle, and fails if the file changed while it was read;
 5. derives the content type from the file extension (a built-in table; unknown extensions use `application/octet-stream`).
 
@@ -185,6 +186,7 @@ These steps run only after a confirmed **Uploaded** outcome, never for a dry run
 
 ## Known limitations
 
+- **Large uploads are not yet verified against real S3.** Files up to 200 MiB are tested offline only. The upload is still one PutObject with no resume: a failure part-way means starting again after checking the key. On very slow links (below roughly 0.6 Mbit/s) the 60-second idle timeout can end a run as uncertain (exit 3) while the last bytes are still being sent. In offline tests on one Mac, peak memory was about 180 MiB for a 100 MiB file and 194 MiB for a 200 MiB file; this is an observation, not a guarantee.
 - **Bucket versioning is unknown.** `If-None-Match: *` protects only the key's current object. If the current version is a delete marker, the write succeeds; in a versioning-suspended bucket it can then replace a noncurrent `null`-version object. GetBucketVersioning is denied to the configured role, so the state is unknown. This is accepted for use with unique keys.
 - **Unusual S3 folder names.** Folder names that the typed `--dest` rules reject (empty segments, `.` or `..`, leading or trailing whitespace, `\`, control or formatting characters) can be browsed but not chosen as a destination.
 - **Unicode file names.** The key uses the file name exactly as the file system returns it. The NFC and NFD forms of the same visible name (for example an accented letter typed differently) produce different S3 keys; no normalization is applied and no warning is shown.

@@ -6,6 +6,17 @@ only pass/fail results, exit codes and status phrases. No account IDs, bucket
 names, profile names, Regions, folder names or session names are recorded
 here.
 
+## v2 offline verification (branch `feature/v2`)
+
+Offline checks run by the assistant: typecheck, lint, format check, build and
+the test suite. **No live AWS check has been run for v2.** Operator acceptance
+is pending for every row.
+
+| Change                      | Offline result | Operator acceptance |
+| --------------------------- | -------------- | ------------------- |
+| Read error during upload    | 710 tests pass | Pending             |
+| Large file opt-in (200 MiB) | 728 tests pass | Pending             |
+
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 
 Read-only: the installed `bb-upload` command was run by the operator in a new

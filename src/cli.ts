@@ -31,10 +31,12 @@ import {
   type NavigationAction,
 } from "./destination.ts";
 import {
+  formatSize,
   LocalFileError,
   openLocalFile,
   resolveLocalPath,
   type LocalFile,
+  type OpenLocalFileOptions,
 } from "./local-file.ts";
 import {
   checkPrefix,
@@ -66,7 +68,10 @@ export interface CliDependencies {
   readonly writeOut: (text: string) => void;
   readonly writeErr: (text: string) => void;
   /** Resolves and validates the local file. Called before configuration or AWS. */
-  readonly openFile: (path: string) => Promise<LocalFile>;
+  readonly openFile: (
+    path: string,
+    options: OpenLocalFileOptions,
+  ) => Promise<LocalFile>;
   /** Called only after arguments and the local file are valid, never for help or version. */
   readonly loadConfig: () => Promise<LoadedConfig>;
   /** Called after configuration loads. */
@@ -109,8 +114,8 @@ const defaultDependencies: CliDependencies = {
   writeErr: (text) => {
     process.stderr.write(text);
   },
-  openFile: (path) =>
-    openLocalFile(resolveLocalPath(path, process.cwd(), homedir())),
+  openFile: (path, options) =>
+    openLocalFile(resolveLocalPath(path, process.cwd(), homedir()), options),
   loadConfig: () => loadConfig(),
   authenticate: (config) => authenticate(config),
   authorizeWrite: (config, credentials) => authorizeWrite(config, credentials),
@@ -158,17 +163,6 @@ export function formatBucket(config: AppConfig): string {
     `  Region: ${config.region}`,
     "",
   ].join("\n");
-}
-
-function formatSize(bytes: number): string {
-  const mib = bytes / (1024 * 1024);
-  const readable =
-    bytes < 1024
-      ? `${bytes} B`
-      : mib < 1
-        ? `${(bytes / 1024).toFixed(1)} KiB`
-        : `${mib.toFixed(1)} MiB`;
-  return `${bytes.toLocaleString("en-US")} bytes (${readable})`;
 }
 
 export function formatSummary(
@@ -334,7 +328,11 @@ export async function runCli(
       "Upload one local file to Amazon S3 after verifying your AWS identity and the bucket. The upload is conditional: S3 refuses it if an object currently exists at the key.",
     )
     .version(manifest.version)
-    .argument("<file>", "local file to upload (at most 100 MiB)")
+    .argument(
+      "<file>",
+      "local file to upload (at most 100 MiB; see --allow-large-file)",
+    )
+    .option("--allow-large-file", "accept files over 100 MiB, up to 200 MiB")
     .option(
       "--dest <prefix>",
       'destination folder in the bucket, e.g. reports/2026/ ("/" for the bucket root); without it, choose interactively',
@@ -364,6 +362,7 @@ export async function runCli(
     dest?: string;
     dryRun?: boolean;
     copy?: boolean;
+    allowLargeFile?: boolean;
   }>();
   const dryRun = options.dryRun === true;
   const fileArgument = program.args[0] ?? "";
@@ -395,7 +394,13 @@ export async function runCli(
   try {
     code = await runChecksAndUpload(
       deps,
-      { fileArgument, destPrefix, dryRun, copy: options.copy !== false },
+      {
+        fileArgument,
+        destPrefix,
+        dryRun,
+        copy: options.copy !== false,
+        allowLargeFile: options.allowLargeFile === true,
+      },
       resources,
     );
   } catch (error) {
@@ -424,6 +429,7 @@ interface UploadRequest {
   readonly destPrefix: string | undefined;
   readonly dryRun: boolean;
   readonly copy: boolean;
+  readonly allowLargeFile: boolean;
 }
 
 const OUTCOME_SUMMARY: Record<UploadOutcome["status"], string> = {
@@ -532,7 +538,9 @@ async function runChecksAndUpload(
   resources: RunResources,
 ): Promise<number> {
   const { destPrefix } = request;
-  const file = await deps.openFile(request.fileArgument);
+  const file = await deps.openFile(request.fileArgument, {
+    allowLargeFile: request.allowLargeFile,
+  });
   resources.file = file;
   const nameProblem = fileNameProblem(file.name);
   if (nameProblem !== undefined) {
@@ -676,6 +684,8 @@ async function sendAndReport(
   uploadSignal: AbortSignal,
   followUpSignal: AbortSignal,
 ): Promise<number> {
+  // The transfer itself prints nothing and can take minutes.
+  deps.writeOut(`Uploading ${formatSize(file.size)}...\n`);
   const outcome = await uploadObject(writer, config, key, file, uploadSignal);
   resources.outcome = outcome;
   const address = displayDestination(config.bucket, key);

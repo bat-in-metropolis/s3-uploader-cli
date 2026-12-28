@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import manifest from "../../package.json" with { type: "json" };
@@ -22,7 +25,11 @@ import {
   type LevelView,
   type NavigationAction,
 } from "../../src/destination.ts";
-import { LocalFileError, type LocalFile } from "../../src/local-file.ts";
+import {
+  LocalFileError,
+  openLocalFile,
+  type LocalFile,
+} from "../../src/local-file.ts";
 import { InterruptedError } from "../../src/terminal.ts";
 import { syntheticConfig } from "../fixtures.ts";
 import {
@@ -2062,5 +2069,54 @@ describe("handleInterrupts (real process)", () => {
       remove();
     }
     expect(process.listenerCount("SIGINT")).toBe(before);
+  });
+});
+
+describe("large file opt-in", () => {
+  it.each([
+    [["report.pdf"], false],
+    [["report.pdf", "--allow-large-file"], true],
+  ])("passes the choice to file validation (%j)", async (args, allow) => {
+    const result = await invoke([...args, "--dest", "legal/", "--dry-run"]);
+    expect(result.code).toBe(0);
+    expect(result.openFile).toHaveBeenCalledExactlyOnceWith("report.pdf", {
+      allowLargeFile: allow,
+    });
+  });
+
+  it.each([
+    [104_857_601, []],
+    [209_715_201, []],
+    [209_715_201, ["--allow-large-file"]],
+  ])(
+    "rejects %i bytes before configuration or AWS work (%j)",
+    async (size, flags) => {
+      const dir = mkdtempSync(join(tmpdir(), "bb-upload-size-"));
+      const path = join(dir, "big.bin");
+      writeFileSync(path, "");
+      truncateSync(path, size);
+      try {
+        const result = await invoke(
+          [path, "--dest", "legal/", ...(flags as string[])],
+          { overrides: { openFile: openLocalFile } },
+        );
+        expect(result.code).toBe(1);
+        expect(result.stderr).toContain("No file was uploaded.");
+        expect(result.loadConfig).not.toHaveBeenCalled();
+        expect(result.authenticate).not.toHaveBeenCalled();
+        expect(result.sent).toEqual([]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("says that it is uploading before the silent transfer", async () => {
+    const result = await invoke(["report.pdf", "--dest", "legal/"], {
+      answers: [true],
+    });
+    expect(result.stdout).toMatch(
+      /Uploading \d+ bytes[^\n]*\.\.\.\nUploaded\n/,
+    );
   });
 });

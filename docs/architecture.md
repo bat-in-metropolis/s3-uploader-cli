@@ -118,7 +118,9 @@ fakes. There are no classes beyond error types, and no framework.
     files. Links in parent folders are allowed.
   - The file is opened with `O_NOFOLLOW | O_NONBLOCK`, and its device and
     inode must match.
-  - The size must be above 0 and at most 104,857,600 bytes (100 MiB).
+  - The size must be above 0 and at most 104,857,600 bytes (100 MiB), or
+    209,715,200 bytes (200 MiB) with `--allow-large-file`. Both limits are
+    checked before hashing, configuration or AWS work (v2).
 - **Fingerprint:** the SHA-256 is computed from the open handle. The handle
   stays open, and the upload streams from it.
 - **Before the write:** the path must still name the same inode, and the

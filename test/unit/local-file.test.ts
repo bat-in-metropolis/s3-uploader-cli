@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   contentTypeFor,
   LocalFileError,
+  MAX_LARGE_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
   openLocalFile,
   resolveLocalPath,
@@ -196,21 +197,58 @@ describe("openLocalFile", () => {
     expect(error.message).toContain("larger than the");
   });
 
-  it("uses a 100 MiB default limit: exactly 100 MiB is accepted, one byte more is not", async () => {
-    expect(MAX_UPLOAD_BYTES).toBe(104_857_600);
-    const over = join(dir, "over.bin");
-    writeFileSync(over, "");
-    truncateSync(over, MAX_UPLOAD_BYTES + 1); // sparse: no 100 MiB write
-    const error = await failure(openLocalFile(over));
-    expect(error.message).toContain(
-      "100.0 MiB, larger than the 100.0 MiB limit",
-    );
-    const exact = join(dir, "exact.bin");
-    writeFileSync(exact, "");
-    truncateSync(exact, MAX_UPLOAD_BYTES);
-    const file = await open(exact);
-    expect(file.size).toBe(MAX_UPLOAD_BYTES);
+  /** A sparse file: the size is real, but no data is written to disk. */
+  function sized(size: number) {
+    const path = join(dir, `${size}.bin`);
+    writeFileSync(path, "");
+    truncateSync(path, size);
+    return path;
+  }
+
+  const MIB_100 = 104_857_600;
+  const MIB_200 = 209_715_200;
+
+  it("has a 100 MiB default limit and a 200 MiB absolute limit", () => {
+    expect(MAX_UPLOAD_BYTES).toBe(MIB_100);
+    expect(MAX_LARGE_UPLOAD_BYTES).toBe(MIB_200);
   });
+
+  it.each([
+    [MIB_100 - 1, false],
+    [MIB_100, false],
+    [MIB_100 - 1, true],
+    [MIB_100, true],
+    [MIB_100 + 1, true],
+    [MIB_200 - 1, true],
+    [MIB_200, true],
+  ])("accepts %i bytes (large files allowed: %s)", async (size, allow) => {
+    const file = await openLocalFile(sized(size), { allowLargeFile: allow });
+    opened.push(file);
+    expect(file.size).toBe(size);
+  });
+
+  it.each([MIB_100 + 1, MIB_200 - 1, MIB_200])(
+    "rejects %i bytes without the flag and says how to allow it",
+    async (size) => {
+      const error = await failure(openLocalFile(sized(size)));
+      expect(error.message).toContain(`${size.toLocaleString("en-US")} bytes`);
+      expect(error.message).toContain("default limit of 104,857,600 bytes");
+      expect(error.message).toContain("--allow-large-file");
+    },
+  );
+
+  it.each([false, true])(
+    "rejects one byte over 200 MiB without suggesting the flag (large files allowed: %s)",
+    async (allow) => {
+      const error = await failure(
+        openLocalFile(sized(MIB_200 + 1), { allowLargeFile: allow }),
+      );
+      expect(error.message).toContain(
+        "is 209,715,201 bytes (200.0 MiB), larger than the maximum supported size of 209,715,200 bytes (200.0 MiB).",
+      );
+      expect(error.message).not.toContain("--allow-large-file");
+    },
+  );
 
   it("escapes control characters in the path it reports", async () => {
     const error = await failure(openLocalFile(join(dir, "bad\u001b[2J.pdf")));

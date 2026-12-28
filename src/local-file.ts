@@ -5,8 +5,23 @@ import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import { escapeForTerminal } from "./terminal.ts";
 
-/** The approved upload size limit: 100 MiB. */
+/** The default upload size limit: 100 MiB. */
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+/** The absolute limit, reachable only with --allow-large-file: 200 MiB. */
+export const MAX_LARGE_UPLOAD_BYTES = 200 * 1024 * 1024;
+
+/** Exact byte count with a readable size, so limits are never rounded away. */
+export function formatSize(bytes: number): string {
+  const mib = bytes / (1024 * 1024);
+  const readable =
+    bytes < 1024
+      ? `${bytes} B`
+      : mib < 1
+        ? `${(bytes / 1024).toFixed(1)} KiB`
+        : `${mib.toFixed(1)} MiB`;
+  return `${bytes.toLocaleString("en-US")} bytes (${readable})`;
+}
 
 /** A local file problem. Messages contain the user's own path, escaped, and no file contents. */
 export class LocalFileError extends Error {
@@ -59,7 +74,10 @@ export interface LocalFile {
 }
 
 export interface OpenLocalFileOptions {
+  /** Overrides the default limit; for tests. */
   readonly maxBytes?: number;
+  /** Raises the limit to MAX_LARGE_UPLOAD_BYTES. */
+  readonly allowLargeFile?: boolean;
 }
 
 interface Snapshot {
@@ -128,8 +146,23 @@ function describeAccessError(path: string, error: unknown): LocalFileError {
   }
 }
 
-function formatMiB(bytes: number): string {
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+/**
+ * Why a file of this size cannot be uploaded, or undefined if it can. The
+ * absolute limit is checked first, so a file that the flag cannot help with is
+ * never told to use it.
+ */
+function sizeProblem(
+  size: bigint,
+  options: OpenLocalFileOptions,
+): string | undefined {
+  const standard = options.maxBytes ?? MAX_UPLOAD_BYTES;
+  if (size > BigInt(MAX_LARGE_UPLOAD_BYTES)) {
+    return `is ${formatSize(Number(size))}, larger than the maximum supported size of ${formatSize(MAX_LARGE_UPLOAD_BYTES)}.`;
+  }
+  if (options.allowLargeFile !== true && size > BigInt(standard)) {
+    return `is ${formatSize(Number(size))}, larger than the default limit of ${formatSize(standard)}. To upload a file of up to ${formatSize(MAX_LARGE_UPLOAD_BYTES)}, run again with --allow-large-file.`;
+  }
+  return undefined;
 }
 
 /**
@@ -147,7 +180,6 @@ export async function openLocalFile(
   path: string,
   options: OpenLocalFileOptions = {},
 ): Promise<LocalFile> {
-  const maxBytes = options.maxBytes ?? MAX_UPLOAD_BYTES;
   let linkStats: BigIntStats;
   try {
     linkStats = await lstat(path, { bigint: true });
@@ -186,10 +218,9 @@ export async function openLocalFile(
     if (opened.size === 0n) {
       throw new LocalFileError(`${show(path)} is empty (0 bytes).`);
     }
-    if (opened.size > BigInt(maxBytes)) {
-      throw new LocalFileError(
-        `${show(path)} is ${formatMiB(Number(opened.size))}, larger than the ${formatMiB(maxBytes)} limit.`,
-      );
+    const tooLarge = sizeProblem(opened.size, options);
+    if (tooLarge !== undefined) {
+      throw new LocalFileError(`${show(path)} ${tooLarge}`);
     }
     const size = Number(opened.size);
     const sha256 = await hashHandle(handle, size);
