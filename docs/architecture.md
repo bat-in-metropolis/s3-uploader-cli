@@ -55,7 +55,9 @@ fakes. There are no classes beyond error types, and no framework.
 
 1. Parse arguments; validate `--dest`; require a file argument without a
    terminal, and a terminal unless this is a `--dest` dry run (exit 2). With no
-   argument, ask for the path and take it literally (v2).
+   argument, ask for the path (v2). The answer is used literally; only if
+   nothing exists there, one level of backslash escaping is removed
+   (`openPromptedPath`).
 2. Open and validate the local file and the typed object key (before any
    configuration or AWS work).
 3. Load configuration and select the bucket (`--bucket`, the v1 entry, or the

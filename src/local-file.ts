@@ -26,6 +26,16 @@ export function formatSize(bytes: number): string {
 /** A local file problem. Messages contain the user's own path, escaped, and no file contents. */
 export class LocalFileError extends Error {
   override readonly name = "LocalFileError";
+  /**
+   * True only when no file can be at the path as written: nothing exists there,
+   * or the name is too long to exist.
+   */
+  readonly absent: boolean;
+
+  constructor(message: string, options: { absent?: boolean } = {}) {
+    super(message);
+    this.absent = options.absent === true;
+  }
 }
 
 /**
@@ -53,6 +63,54 @@ export function resolveLocalPath(
     );
   }
   return isAbsolute(input) ? resolve(input) : resolve(cwd, input);
+}
+
+/** A space or ASCII punctuation other than "/": what shell escaping puts after a backslash. */
+const ESCAPABLE = /^[ -.:-@[-`{-~]$/;
+
+/**
+ * Removes one level of shell-style backslash escaping, such as "My\ File".
+ * Undefined when there is nothing to remove or the text is not escaping of that
+ * kind: a backslash at the end, or before a letter, digit, "/" or non-ASCII
+ * character. A leading "\\~" is refused so that it cannot turn into the home
+ * directory. Only characters are removed; nothing is expanded or executed.
+ */
+export function unescapeShellPath(input: string): string | undefined {
+  if (!input.includes("\\") || input.startsWith("\\~")) return undefined;
+  let valid = true;
+  const decoded = input.replace(/\\(.?)/gsu, (_match, next: string) => {
+    if (!ESCAPABLE.test(next)) valid = false;
+    return next;
+  });
+  return valid ? decoded : undefined;
+}
+
+/**
+ * Opens a path typed or pasted at the prompt. The text is used as it is; only
+ * when nothing exists there is it tried once more without shell escaping, which
+ * pasting a path from Finder can add. Any other problem with the literal path
+ * is reported unchanged. `open` does all validation.
+ */
+export async function openPromptedPath(
+  input: string,
+  open: (path: string) => Promise<LocalFile>,
+): Promise<LocalFile> {
+  try {
+    return await open(input);
+  } catch (error) {
+    if (!(error instanceof LocalFileError) || !error.absent) throw error;
+    const unescaped = unescapeShellPath(input);
+    if (unescaped === undefined) throw error;
+    try {
+      return await open(unescaped);
+    } catch (retryError) {
+      // Neither exists: report the text the user actually entered.
+      if (retryError instanceof LocalFileError && retryError.absent) {
+        throw error;
+      }
+      throw retryError;
+    }
+  }
 }
 
 /** An open, validated regular file. The handle stays open until close(). */
@@ -123,7 +181,9 @@ function errorCode(error: unknown): string | undefined {
 function describeAccessError(path: string, error: unknown): LocalFileError {
   switch (errorCode(error)) {
     case "ENOENT":
-      return new LocalFileError(`File not found: ${show(path)}`);
+      return new LocalFileError(`File not found: ${show(path)}`, {
+        absent: true,
+      });
     case "ENOTDIR":
       return new LocalFileError(
         `File not found: ${show(path)} (part of the path is not a folder).`,
@@ -138,7 +198,9 @@ function describeAccessError(path: string, error: unknown): LocalFileError {
         `${show(path)} is a symbolic link. Pass the file it points to instead.`,
       );
     case "ENAMETOOLONG":
-      return new LocalFileError(`The file path is too long: ${show(path)}`);
+      return new LocalFileError(`The file path is too long: ${show(path)}`, {
+        absent: true,
+      });
     default:
       return new LocalFileError(
         `Could not open ${show(path)} (${errorCode(error) ?? "unknown error"}).`,

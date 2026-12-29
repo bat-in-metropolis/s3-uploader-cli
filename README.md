@@ -155,7 +155,7 @@ A destination is reported as an existing folder (something is visible under it, 
 
 ## File validation and upload
 
-Without a file argument, bb-upload asks for the path (in Finder, select the file and press Option + Command + C to copy it). The answer is taken literally: nothing is unquoted, unescaped or trimmed, so do not add quotes around it. An empty or invalid answer ends the run; it is not asked again. Without a terminal the argument is required (exit 2).
+Without a file argument, bb-upload asks for the path (in Finder, select the file and press Option + Command + C to copy it). The answer is first used exactly as entered. Only if nothing exists at that path is it tried once more without backslash escaping, so that a Finder path pasted as `My\ File.pdf` works; a backslash before a letter, digit, `/` or accented character is never treated as escaping. If both forms name a file, the literal one wins: check the local file in the summary. Quotes are not removed and nothing is trimmed, expanded or run by a shell (only `~` and relative paths are resolved, as for arguments). Command-line arguments are not affected. An empty or invalid answer ends the run; it is not asked again. Without a terminal the argument is required (exit 2).
 
 The file argument may be absolute, relative to the current folder, or start with `~/`. `~user` paths and paths ending in `/` are rejected. Before configuration is read or AWS is contacted, bb-upload:
 

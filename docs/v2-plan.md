@@ -190,14 +190,15 @@ Rules:
 | New `promptFilePath`                             | new `src/prompts.ts`; new `CliDependencies` member | Testable, and Ctrl+C mapped to `InterruptedError` like the other prompts      |
 | Missing-file terminal check                      | `runCli`                                           | Exit 2 without a terminal                                                     |
 
-Flow: `promptFilePath` -> the existing `openFile` (`resolveLocalPath`, then
-`openLocalFile`). Validation is not duplicated and `local-file.ts` needs no new
-parsing.
+Flow: `promptFilePath` -> `openPromptedPath` -> the existing `openFile`
+(`resolveLocalPath`, then `openLocalFile`). Validation is not duplicated.
 
-The pasted text is **literal**: no unquoting, unescaping, trimming or
-expansion beyond what `resolveLocalPath` already does for `~` and relative
-paths. The primary workflow is Finder's Option+Command+C, which copies the
-absolute pathname. Spaces, quotes, apostrophes and Unicode characters are part
+**Amended after manual acceptance:** a path copied in Finder can arrive
+backslash-escaped. The answer is used exactly as entered first; only if no file
+can be at that path is one level of backslash escaping removed. Nothing else is
+done: no quote removal, trimming or expansion beyond what `resolveLocalPath`
+already does for `~` and relative paths. The primary workflow is Finder's
+Option+Command+C. Spaces, quotes, apostrophes and Unicode characters are part
 of the name and are kept.
 
 - Surrounding quotes typed or pasted by the user are treated as part of the

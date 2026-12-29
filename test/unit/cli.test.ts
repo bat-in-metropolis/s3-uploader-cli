@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import manifest from "../../package.json" with { type: "json" };
 import {
   AuthError,
@@ -2398,5 +2398,41 @@ describe("prompted large upload to a chosen bucket with a renewed session", () =
     }
     expect(result.puts()).toHaveLength(1);
     expect(result.puts()[0]?.input).toMatchObject({ Bucket: "example.test" });
+  });
+});
+
+describe("escaped paths", () => {
+  const DRY = ["--dest", "legal/", "--dry-run"];
+  const openFile: CliDependencies["openFile"] = (path, options) =>
+    openLocalFile(resolveLocalPath(path, dir, dir), options);
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "bb-upload-paste-"));
+    writeFileSync(join(dir, "it's a tést.txt"), "x");
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("shows the real file and key for a pasted escaped path", async () => {
+    const result = await invoke(DRY, {
+      overrides: {
+        openFile,
+        promptFilePath: async () => "it\\'s\\ a\\ tést.txt",
+      },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(join(dir, "it's a tést.txt"));
+    expect(result.stdout).toContain("legal/it's a tést.txt");
+  });
+
+  it("does not unescape a command-line argument", async () => {
+    const result = await invoke(["it\\'s\\ a\\ tést.txt", ...DRY], {
+      overrides: { openFile },
+    });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("File not found");
+    expect(result.loadConfig).not.toHaveBeenCalled();
   });
 });

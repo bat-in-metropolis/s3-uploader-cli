@@ -39,6 +39,7 @@ import {
   resolveLocalPath,
   type LocalFile,
   type OpenLocalFileOptions,
+  openPromptedPath,
 } from "./local-file.ts";
 import {
   checkPrefix,
@@ -606,9 +607,13 @@ async function runChecksAndUpload(
     deps.writeOut(FILE_PATH_TIP);
     path = await deps.promptFilePath();
   }
-  const file = await deps.openFile(path, {
-    allowLargeFile: request.allowLargeFile,
-  });
+  const open = (candidate: string) =>
+    deps.openFile(candidate, { allowLargeFile: request.allowLargeFile });
+  // A shell has already unescaped an argument; a prompt answer it has not.
+  const file =
+    request.fileArgument === undefined
+      ? await openPromptedPath(path, open)
+      : await open(path);
   resources.file = file;
   const nameProblem = fileNameProblem(file.name);
   if (nameProblem !== undefined) {

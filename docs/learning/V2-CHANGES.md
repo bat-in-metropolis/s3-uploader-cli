@@ -78,9 +78,24 @@ checked against real S3 at 200 MiB.
 
 ## 4. File path prompt (`src/prompts.ts`)
 
-`promptForFilePath` returns exactly what was typed. A shell removes quotes
-before your program sees `argv`; a prompt does not, and bb-upload does not
-imitate a shell, because quotes and spaces are legal in file names.
+`promptForFilePath` returns exactly what was typed. A shell removes quoting
+before your program sees `argv`; a prompt does not. The first v2 version took
+every answer literally, and manual acceptance showed that a path copied in
+Finder can arrive as `it\'s\ a\ file.txt`.
+
+`openPromptedPath` (`src/local-file.ts`) is **literal first**:
+
+1. Open the answer as entered, with all the normal validation.
+2. Only if `LocalFileError.notFound` is true (ENOENT), try
+   `unescapeShellPath`. A permission error or an empty file is a real answer
+   about a real file and is reported as it is.
+3. If the decoded path does not exist either, report what you typed.
+
+`unescapeShellPath` accepts a backslash only before a space or ASCII
+punctuation other than `/`, so `C:\new` is never rewritten. It is a string
+replacement: no shell, `eval`, variable or wildcard expansion is involved.
+Retrying through the same opener, instead of testing for existence first,
+avoids a check-then-use gap.
 
 `runCli` uses `program.args[0]` without a default, so **missing** (ask) and
 **empty** (`""`, an error) stay different. The answer goes through the same

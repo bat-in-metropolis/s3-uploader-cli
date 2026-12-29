@@ -26,6 +26,8 @@ import {
   MAX_LARGE_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
   openLocalFile,
+  openPromptedPath,
+  unescapeShellPath,
   resolveLocalPath,
   type LocalFile,
 } from "../../src/local-file.ts";
@@ -350,5 +352,124 @@ describe("website content types", () => {
     ["clip.webm", "video/webm"],
   ])("maps %s", (name, type) => {
     expect(contentTypeFor(name)).toBe(type);
+  });
+});
+
+describe("unescapeShellPath", () => {
+  it.each([
+    ["it\\'s\\ a\\ tést.txt", "it's a tést.txt"],
+    ["/a/My\\ File\\ \\(1\\).pdf", "/a/My File (1).pdf"],
+    ['say\\ \\"hi\\".txt', 'say "hi".txt'],
+    ["back\\\\slash.txt", "back\\slash.txt"],
+    [
+      "\\$HOME\\ \\$\\(id\\)\\ \\`id\\`\\ \\*\\;\\&\\|.txt",
+      "$HOME $(id) `id` *;&|.txt",
+    ],
+    ["Résumé\\ 日本語.pdf", "Résumé 日本語.pdf"],
+  ])("decodes %j", (input, expected) => {
+    expect(unescapeShellPath(input)).toBe(expected);
+  });
+
+  it.each([
+    "plain name.txt",
+    "ends-with\\",
+    "odd\\\\\\",
+    "C:\\new\\table.txt",
+    "digit\\1.txt",
+    "accent\\é.txt",
+    "slash\\/inside.txt",
+    "line\\\nbreak",
+    "\\~/secret.txt",
+  ])("leaves %j alone", (input) => {
+    expect(unescapeShellPath(input)).toBeUndefined();
+  });
+});
+
+describe("openPromptedPath", () => {
+  async function openName(input: string): Promise<LocalFile> {
+    return openPromptedPath(input, async (path) =>
+      openLocalFile(resolveLocalPath(path, dir, join(dir, "home"))),
+    );
+  }
+  async function opened(input: string): Promise<string> {
+    const file = await openName(input);
+    await file.close();
+    return file.name;
+  }
+
+  it("opens the literal path when it exists, even if the decoded one does too", async () => {
+    writeFileSync(join(dir, "a\\ b.txt"), "literal");
+    writeFileSync(join(dir, "a b.txt"), "decoded");
+    await expect(opened("a\\ b.txt")).resolves.toBe("a\\ b.txt");
+  });
+
+  it.each(["it\\'s\\ a\\ tést.txt", "~/it\\'s\\ a\\ tést.txt"])(
+    "opens %j as the real file",
+    async (input) => {
+      mkdirSync(join(dir, "home"));
+      const parent = input.startsWith("~") ? join(dir, "home") : dir;
+      writeFileSync(join(parent, "it's a tést.txt"), "x");
+      await expect(opened(input)).resolves.toBe("it's a tést.txt");
+    },
+  );
+
+  it("never expands shell syntax in a decoded path", async () => {
+    writeFileSync(join(dir, "$(touch pwned) *.txt"), "x");
+    await expect(opened("\\$\\(touch\\ pwned\\)\\ \\*.txt")).resolves.toBe(
+      "$(touch pwned) *.txt",
+    );
+    await expect(opened("*.txt")).rejects.toThrow("File not found");
+    await expect(opened("pwned")).rejects.toThrow("File not found");
+  });
+
+  it("reports the entered text when neither form exists", async () => {
+    await expect(openName("no\\ such.txt")).rejects.toThrow("no\\ such.txt");
+  });
+
+  it("does not decode a malformed escape into another file", async () => {
+    writeFileSync(join(dir, "anew.txt"), "x");
+    await expect(openName("a\\new.txt")).rejects.toThrow("File not found");
+  });
+
+  it.each([
+    [
+      "an unreadable file",
+      () => {
+        writeFileSync(join(dir, "a\\ b"), "x");
+        chmodSync(join(dir, "a\\ b"), 0o000);
+      },
+      "Permission denied",
+    ],
+    ["an empty file", () => writeFileSync(join(dir, "a\\ b"), ""), "is empty"],
+    ["a folder", () => mkdirSync(join(dir, "a\\ b")), "is a folder"],
+    [
+      "a symbolic link",
+      () => symlinkSync(join(dir, "nowhere"), join(dir, "a\\ b")),
+      "symbolic link",
+    ],
+  ])(
+    "does not fall back when the literal path is %s",
+    async (_name, make, message) => {
+      make();
+      writeFileSync(join(dir, "a b"), "other");
+      await expect(openName("a\\ b")).rejects.toThrow(message);
+    },
+  );
+
+  it("decodes a name that is too long only in its escaped form", async () => {
+    const name = `${"word ".repeat(45)}end.txt`;
+    writeFileSync(join(dir, name), "x");
+    await expect(opened(name.replaceAll(" ", "\\ "))).resolves.toBe(name);
+  });
+
+  it("still reports a path that is too long in both forms", async () => {
+    await expect(openName(`${"a\\ ".repeat(200)}.txt`)).rejects.toThrow(
+      "The file path is too long",
+    );
+  });
+
+  it("reports the decoded file's own problem", async () => {
+    writeFileSync(join(dir, "a b"), "");
+    await expect(openName("a\\ b")).rejects.toThrow("is empty");
   });
 });

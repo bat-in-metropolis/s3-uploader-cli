@@ -20,6 +20,12 @@ is pending for every row.
 | Multi-bucket configuration    | 787 tests pass | Pending             |
 | Help and usage guide          | 792 tests pass | Pending             |
 | Final regression and review   | 795 tests pass | Pending             |
+| Escaped path at the prompt    | 825 tests pass | Failed, retest due  |
+
+Manual result before the fix: a literal path pasted with `pbcopy` passed; a
+path copied with Option + Command + C arrived backslash-escaped and was
+reported as not found. Retest: paste a Finder path for a file whose name has a
+space, an apostrophe and an accent; the bucket selector must appear.
 
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 

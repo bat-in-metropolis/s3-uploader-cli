@@ -17,8 +17,9 @@ are signed in as and which bucket you are writing to.
 
 COPYING A FILE PATH IN FINDER
   Select the file and press Option + Command + C to copy its absolute path.
-  Paste it at the "Enter file path" prompt, without adding quotes: the answer
-  is taken literally, so spaces, apostrophes and accents need no escaping.
+  Paste it at the "Enter file path" prompt, without adding quotes. If the paste
+  shows backslashes (My\\ File.pdf), that works too: the text is used as it is
+  first, and unescaped only if no file exists under it.
   On the command line, quote a path that contains spaces.
 
 INTERACTIVE UPLOAD
