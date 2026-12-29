@@ -8,18 +8,18 @@ here.
 
 ## v2 offline verification (branch `feature/v2`)
 
-Offline checks run by the assistant: typecheck, lint, format check, build and
-the test suite. **No live AWS check has been run for v2.** Operator acceptance is pending for every row except the last.
+Offline checks were run by the assistant; it ran no live AWS check. Live
+results are the operator's, in the next section.
 
-| Change                        | Offline result | Operator acceptance |
-| ----------------------------- | -------------- | ------------------- |
-| Read error during upload      | 710 tests pass | Pending             |
-| Large file opt-in (200 MiB)   | 728 tests pass | Pending             |
-| Optional file and path prompt | 743 tests pass | Pending             |
-| Multi-bucket configuration    | 787 tests pass | Pending             |
-| Help and usage guide          | 792 tests pass | Pending             |
-| Final regression and review   | 795 tests pass | Pending             |
-| Escaped path at the prompt    | 825 tests pass | Passed (see below)  |
+| Change                        | Offline result | Operator acceptance        |
+| ----------------------------- | -------------- | -------------------------- |
+| Read error during upload      | 710 tests pass | Not tested manually        |
+| Large file opt-in (200 MiB)   | 728 tests pass | Live 200 MiB test deferred |
+| Optional file and path prompt | 743 tests pass | Passed                     |
+| Multi-bucket configuration    | 787 tests pass | Passed (dry runs)          |
+| Help and usage guide          | 792 tests pass | Passed                     |
+| Final regression and review   | 795 tests pass | Passed (13 offline cases)  |
+| Escaped path at the prompt    | 825 tests pass | Passed (see below)         |
 
 Manual result before the fix in `825201e`: a literal path pasted with `pbcopy`
 passed; a path copied with Option + Command + C arrived backslash-escaped and
@@ -47,6 +47,28 @@ Each case checks the exit status and the output. Exit status: 0 all passed, 1 a
 case failed, 2 setup failed. Checked on purpose: it exits 1 for a CLI that
 crashes, for a stand-in that returns only the expected exit statuses, and for a
 build whose default size limit was changed.
+
+## v2 live acceptance (operator-run, reported 2026-12-29)
+
+No names, account identifiers, keys or URLs are recorded here.
+
+| Check                                                                                            | Result                                                                      |
+| ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| Final offline acceptance script                                                                  | 13/13 passed                                                                |
+| Unknown bucket name                                                                              | Rejected, exit 2                                                            |
+| Dry run with an explicit destination                                                             | Exit 0                                                                      |
+| Path copied from Finder, then interactive folder navigation                                      | Exit 0                                                                      |
+| Three configured buckets: same profile and account verified; owner, Region and ListBucket checks | Passed                                                                      |
+| Dry runs with the v2 configuration                                                               | Passed, exit 0                                                              |
+| Interactive bucket selector                                                                      | Passed                                                                      |
+| One approved synthetic upload into the existing sandbox prefix                                   | Exit 0; overview shown; SHA-256 matched; clipboard copy reported successful |
+
+### Deferred, approved by the owner
+
+- Live uploads to the two additional website buckets. Their upload permission
+  is **unverified**, and no test folders are to be created in them.
+- A live 200 MiB upload.
+- Confirmation of the public access and versioning state of the buckets.
 
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 

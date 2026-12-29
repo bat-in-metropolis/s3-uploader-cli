@@ -1,8 +1,11 @@
 # bb-upload v2 plan
 
-Status: **phases 0 to 4 and the offline part of phase 5 are implemented on
-`feature/v2`** and await your review. Live acceptance, the additional buckets
-and the release are still deferred. All bucket names, account IDs, profiles and
+Status: **implemented; operator acceptance passed. Version 0.2.0, released once
+`main` is tagged `v0.2.0`.** Results are in `docs/acceptance.md` and release steps in
+`docs/release-plan.md`. Approved deferrals: live uploads to the two additional
+website buckets (permission unverified; create no test folders there), a live
+200 MiB upload, and confirmation of public access and versioning.
+All bucket names, account IDs, profiles and
 permission sets below are fictional.
 
 Based on commit `ac770b6`: `src/`, `test/`, `README.md`, `AGENTS.md`,

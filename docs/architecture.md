@@ -18,8 +18,11 @@ are still open. `AGENTS.md` (engineering and AWS safety rules) and `README.md`
 | 8     | Global installation with a pinned runtime, acceptance                    | Approved after acceptance (`eefc44b`)      |
 
 **Project status:** v1 is complete: all phases (0–8) are approved; the last was
-Phase 8 on 2026-12-16. v2 (`docs/v2-plan.md`) is implemented on `feature/v2`,
-not released, and has had no live AWS acceptance.
+Phase 8 on 2026-12-16. v2 (`docs/v2-plan.md`) is version 0.2.0,
+released once `main` is tagged `v0.2.0`. Operator live acceptance passed on the read-only paths for all
+configured buckets and one synthetic sandbox upload; see
+`docs/acceptance.md` for what is deferred. Release steps:
+`docs/release-plan.md`.
 
 Each phase is approved separately by the project owner after an independent
 review. Work does not start on a phase before that approval.

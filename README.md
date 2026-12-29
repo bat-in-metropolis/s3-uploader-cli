@@ -221,6 +221,8 @@ Design decisions, approved and unresolved, are recorded in [docs/architecture.md
 
 Sanitized results of operator-run live checks are kept in [docs/acceptance.md](docs/acceptance.md).
 
+**Version 2 (0.2.0):** the operator's read-only dry runs passed for every configured bucket, and one approved synthetic upload succeeded in the sandbox. Not verified: uploads to any other bucket, a 200 MiB upload, and the buckets' public access and versioning settings. Installation and rollback: [docs/release-plan.md](docs/release-plan.md).
+
 ## Live testing
 
 There is no automated live test runner, and routine tests never contact AWS. Live acceptance is run by the operator, in their own terminal, with the normal CLI:
