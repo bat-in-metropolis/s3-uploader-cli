@@ -9,8 +9,7 @@ here.
 ## v2 offline verification (branch `feature/v2`)
 
 Offline checks run by the assistant: typecheck, lint, format check, build and
-the test suite. **No live AWS check has been run for v2.** Operator acceptance
-is pending for every row.
+the test suite. **No live AWS check has been run for v2.** Operator acceptance is pending for every row except the last.
 
 | Change                        | Offline result | Operator acceptance |
 | ----------------------------- | -------------- | ------------------- |
@@ -20,12 +19,25 @@ is pending for every row.
 | Multi-bucket configuration    | 787 tests pass | Pending             |
 | Help and usage guide          | 792 tests pass | Pending             |
 | Final regression and review   | 795 tests pass | Pending             |
-| Escaped path at the prompt    | 825 tests pass | Failed, retest due  |
+| Escaped path at the prompt    | 825 tests pass | Passed (see below)  |
 
-Manual result before the fix: a literal path pasted with `pbcopy` passed; a
-path copied with Option + Command + C arrived backslash-escaped and was
-reported as not found. Retest: paste a Finder path for a file whose name has a
-space, an apostrophe and an accent; the bucket selector must appear.
+Manual result before the fix in `825201e`: a literal path pasted with `pbcopy`
+passed; a path copied with Option + Command + C arrived backslash-escaped and
+was reported as not found.
+
+Operator retest of `825201e`, offline with a fictional configuration and a file
+name containing spaces, an apostrophe and an accented character:
+
+| Check                                                                                    | Result        |
+| ---------------------------------------------------------------------------------------- | ------------- |
+| Path copied with Option + Command + C (arrived escaped): accepted, bucket selector shown | Passed        |
+| Literal path copied with `pbcopy`: accepted                                              | Passed        |
+| Choosing a fictional bucket: its missing AWS SSO profile is rejected                     | Passed        |
+| Temporary files removed                                                                  | Passed        |
+| Screenshot file name                                                                     | Not performed |
+
+Not covered by this retest: the upload summary for a pasted path (it needs a
+live read-only run), and any AWS request.
 
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 

@@ -86,7 +86,8 @@ Finder can arrive as `it\'s\ a\ file.txt`.
 `openPromptedPath` (`src/local-file.ts`) is **literal first**:
 
 1. Open the answer as entered, with all the normal validation.
-2. Only if `LocalFileError.notFound` is true (ENOENT), try
+2. Only if `LocalFileError.absent` is true (nothing exists there, or the name is
+   too long to exist), try
    `unescapeShellPath`. A permission error or an empty file is a real answer
    about a real file and is reported as it is.
 3. If the decoded path does not exist either, report what you typed.
