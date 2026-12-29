@@ -1,6 +1,6 @@
 {
   "name": "bb-upload",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Interactive CLI for conditional single-file uploads to Amazon S3.",
   "type": "module",
