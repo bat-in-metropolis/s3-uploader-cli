@@ -20,8 +20,8 @@ never values.
 
 ```sh
 echo "XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-not set}"
-fc -l 1 | grep -F XDG_CONFIG_HOME | tail -5
-find "$HOME/.config" "${XDG_CONFIG_HOME:-$HOME/.config}" "${TMPDIR:-/tmp}" /tmp -name 'config.json*' -path '*bb-upload*' -exec grep -l '"buckets"' {} + 2>/dev/null | sort -u
+fc -l 1 | grep -oE 'XDG_CONFIG_HOME=("[^"]*"|[^ ;]+)' | sort -u
+find "$HOME/.config" "${XDG_CONFIG_HOME:-$HOME/.config}" "${TMPDIR:-/tmp}/" /private/tmp -name 'config.json*' -path '*bb-upload*' -exec grep -l '"buckets"' {} + 2>/dev/null | sort -u
 ```
 
 The last command lists the v2 files. Put the one you tested in `FOUND`, then
@@ -30,13 +30,15 @@ earlier backup is never overwritten.
 
 ```sh
 FOUND="<path of the tested v2 config.json>"
+grep -q '"buckets"' "$FOUND" &&
 mkdir -m 700 "$HOME/bb-upload-release-backup" &&
-cp "$FOUND" "$HOME/bb-upload-release-backup/config.v2.tested.json" &&
+command cp "$FOUND" "$HOME/bb-upload-release-backup/config.v2.tested.json" &&
 chmod 600 "$HOME/bb-upload-release-backup/config.v2.tested.json" &&
 echo SAVED
 ```
 
-If the list is empty, stop: write the v2 file from `config.example.json`,
+If the list is empty, first search any folder that the `XDG_CONFIG_HOME` line
+showed. If there is still no file, stop: write the v2 file from `config.example.json`,
 dry-run it with `XDG_CONFIG_HOME="$HOME/.config/bb-upload-v2-test"`, then repeat
 this step.
 
@@ -57,7 +59,7 @@ grep '"version"' package.json
 git -C "$W" status --short
 git -C "$M" status --short
 git -C "$M" rev-parse --abbrev-ref HEAD
-git -C "$M" log --oneline feature/v2..main
+git --no-pager -C "$M" log --oneline feature/v2..main
 pnpm typecheck && pnpm lint && pnpm format:check && pnpm build && pnpm test && sh scripts/acceptance-offline.sh
 ```
 
@@ -76,13 +78,13 @@ Expected:
 
 ```sh
 [ -f "$B/config.v2.tested.json" ] && [ ! -e "$B/config.v1.json" ] &&
-cp -Rp "$M/dist" "$B/dist-v1" &&
-cp -p "$CFG" "$B/config.v1.json" &&
+command cp -Rp "$M/dist" "$B/dist-v1" &&
+command cp -p "$CFG" "$B/config.v1.json" &&
 chmod 600 "$B/config.v1.json" &&
 printf '%s\n' "$CFG" > "$B/config-path.txt" &&
-cp -p "$M/package.json" "$B/package.v1.json" &&
-cp -p "$M/docs/v2-plan.md" "$B/v2-plan.draft.md" &&
-git -C "$M" rev-parse HEAD > "$B/main-commit.txt" &&
+command cp -p "$M/package.json" "$B/package.v1.json" &&
+command cp -p "$M/docs/v2-plan.md" "$B/v2-plan.draft.md" &&
+git -C "$M" rev-parse HEAD >| "$B/main-commit.txt" &&
 echo BACKUP OK
 grep -Eq '"(version|buckets)"' "$B/config.v1.json" && echo "STOP: not a v1 config"
 ```
@@ -96,9 +98,9 @@ The untracked `docs/v2-plan.md` in the main checkout is an older draft of the
 tracked one and would block the merge. It is moved, not deleted.
 
 ```sh
-mv "$M/docs/v2-plan.md" "$B/v2-plan.draft.moved.md" &&
+command mv -f "$M/docs/v2-plan.md" "$B/v2-plan.draft.moved.md" &&
 git -C "$M" merge --ff-only feature/v2 &&
-git -C "$M" log --oneline -1
+git --no-pager -C "$M" log --oneline -1
 ```
 
 The merge does not change `dist/`, so the installed command is still v1 code,
@@ -116,7 +118,7 @@ The dry run sends read-only requests to AWS.
 
 ```sh
 cd "$HOME"
-echo test > "$B/smoke.txt"
+echo test >| "$B/smoke.txt"
 bb-upload --version
 bb-upload --help
 bb-upload "$B/smoke.txt" --bucket not-configured --dest smoke/ --dry-run; echo "exit $?"
@@ -133,10 +135,11 @@ private permissions, then renamed over the old one in one step.
 
 ```sh
 TMP="$(mktemp "$(dirname "$CFG")/.config.XXXXXX")" &&
-cp "$B/config.v2.tested.json" "$TMP" &&
+command cp "$B/config.v2.tested.json" "$TMP" &&
 chmod 600 "$TMP" &&
-mv "$TMP" "$CFG" &&
-echo MIGRATED || rm -f "$TMP"
+command mv -f "$TMP" "$CFG" &&
+cmp -s "$B/config.v2.tested.json" "$CFG" &&
+echo MIGRATED || { command rm -f "$TMP"; echo "STOP: not migrated"; }
 ```
 
 Then, read-only. Use folders that already exist, or `/`. Create no folders.
@@ -156,15 +159,16 @@ not part of the smoke checks and needs its own approval.
 
 ## 8. Tag
 
-Only after steps 5 to 7 passed.
+Only after steps 5 to 7 passed. The block tags only a clean checkout.
 
 ```sh
-git -C "$M" status --short
+[ -z "$(git -C "$M" status --porcelain)" ] &&
 git -C "$M" tag v0.2.0 &&
-git -C "$M" log --oneline -1
+echo TAGGED || echo "STOP: not tagged"
+git --no-pager -C "$M" log --oneline -1
 ```
 
-`status` must print nothing. Pushing `main` and the tag is a separate decision.
+Expected: `TAGGED`. Pushing `main` and the tag is a separate decision.
 
 ## Rollback to v1
 
@@ -177,15 +181,16 @@ M="$HOME/Documents/Codes/Personal/scripts/s3-uploader-cli"
 B="$HOME/bb-upload-release-backup"
 CFG="$(cat "$B/config-path.txt")"
 [ -n "$CFG" ] && [ ! -e "$B/config.at-rollback.json" ] && [ ! -e "$B/dist-v2" ] &&
-cp -p "$CFG" "$B/config.at-rollback.json" &&
+command cp -p "$CFG" "$B/config.at-rollback.json" &&
 TMP="$(mktemp "$(dirname "$CFG")/.config.XXXXXX")" &&
-cp "$B/config.v1.json" "$TMP" &&
+command cp "$B/config.v1.json" "$TMP" &&
 chmod 600 "$TMP" &&
-mv "$TMP" "$CFG" &&
-mv "$M/dist" "$B/dist-v2" &&
-cp -Rp "$B/dist-v1" "$M/dist" &&
-cp "$B/package.v1.json" "$M/package.json" &&
+command mv -f "$TMP" "$CFG" &&
+command mv -f "$M/dist" "$B/dist-v2" &&
+command cp -Rp "$B/dist-v1" "$M/dist" &&
+command cp "$B/package.v1.json" "$M/package.json" &&
 chmod -R a-w "$M/dist" &&
+cmp -s "$B/config.v1.json" "$CFG" &&
 echo ROLLED BACK || echo "STOP: rollback not completed"
 ```
 
@@ -211,8 +216,16 @@ What this leaves behind:
   Do not lift this while `main` holds v2 source.
 - To return the source to v1 as well, revert the release commits in a new
   commit; do not rewrite pushed history.
-- To install v2 again later: `chmod -R u+w "$M/dist"`, then
-  `git -C "$M" restore package.json`, then step 5.
+- To install v2 again later: set aside the saved rollback files, so that a
+  second rollback can run, restore write access and `package.json`, then repeat
+  steps 5 to 7:
+
+  ```sh
+  command mv "$B/config.at-rollback.json" "$B/config.at-rollback.$(date +%s).json" &&
+  command mv "$B/dist-v2" "$B/dist-v2.$(date +%s)" &&
+  chmod -R u+w "$M/dist" &&
+  git -C "$M" restore package.json
+  ```
 
 ## After a stable period
 
