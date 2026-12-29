@@ -267,7 +267,14 @@ export async function openLocalFile(
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
   } catch (error) {
-    throw describeAccessError(path, error);
+    const problem = describeAccessError(path, error);
+    // lstat found the file, so it is not absent: it was removed or renamed
+    // since. openPromptedPath must not try another spelling in that case.
+    throw problem.absent
+      ? new LocalFileError(
+          `${show(path)} changed while it was being opened. Try again.`,
+        )
+      : problem;
   }
 
   try {

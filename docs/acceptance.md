@@ -39,6 +39,15 @@ name containing spaces, an apostrophe and an accented character:
 Not covered by this retest: the upload summary for a pasted path (it needs a
 live read-only run), and any AWS request.
 
+### Offline acceptance script
+
+After `pnpm build`, `sh scripts/acceptance-offline.sh` runs 13 cases against
+the built CLI with a temporary `HOME` and the fictional example configuration.
+Each case checks the exit status and the output. Exit status: 0 all passed, 1 a
+case failed, 2 setup failed. Checked on purpose: it exits 1 for a CLI that
+crashes, for a stand-in that returns only the expected exit statuses, and for a
+build whose default size limit was changed.
+
 ## Phase 8: global installation acceptance and approval (2026-12-16, commit `eefc44b`)
 
 Read-only: the installed `bb-upload` command was run by the operator in a new

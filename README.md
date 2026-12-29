@@ -106,6 +106,7 @@ Vitest discovers tests only under `test/`, and none of them contact AWS:
 - `test/unit/auth-prompt.test.ts` drives the real SSO sign-in question (default No, Ctrl+C).
 - `test/unit/aws-command-allowlist.test.ts` enforces the AWS command allowlist on `src/`, and on `dist/` when it has been built (run the tests after `pnpm build`, as the check order above does).
 - `test/unit/global-install.test.ts` runs `scripts/global.sh` in a temporary checkout, nvm directory and bin directory (paths with spaces and a quote), with a decoy `node` first on PATH. It checks that the launcher execs the pinned Node with arguments and exit status unchanged, that installing again is safe, that an existing `bb-upload` is never replaced, and that uninstalling removes only what it created. With a build present, it also runs the real CLI through the launcher.
+- `sh scripts/acceptance-offline.sh` (after `pnpm build`) checks the built CLI's exit statuses and messages offline, with a temporary `HOME` and the example configuration.
 - `test/workflow/cli-entry.test.ts` runs `node src/cli.ts`, and the built `dist/cli.js` when present, as a child process with a synthetic environment.
 
 ## Local configuration
